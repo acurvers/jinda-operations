@@ -6,6 +6,7 @@
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
 # 2026-12-09 - Afbakening WinRM voor Nagios op de Oss Reolink-pc - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
+# 2026-12-09 - Test WinRM voor Nagios op alle dedicated pc's in Oss - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # Offline tests, compatible with Windows' bundled Pester 3.4.0.
 # Load function definitions only; all Windows reads/writes used below are mocked.
 $setupScript = Join-Path (Split-Path -Parent $PSScriptRoot) 'set-windows-english.ps1'
@@ -94,22 +95,18 @@ Describe 'Preview and target validation without system changes' {
         }
     }
 
-    It 'allows Nagios only for WinRM on the Oss Reolink PC' {
-        $originalComputer = $env:COMPUTERNAME
-        try {
-            $env:COMPUTERNAME = 'LENOVO-LAP-REO'
-            $plan = Get-LanRemoteAccessPlan -EnableRemoteDesktop -EnableWinRM -Address '192.168.50.201'
-            $otherAddress = Get-LanRemoteAccessPlan -EnableWinRM -Address '192.168.50.200'
-            $env:COMPUTERNAME = 'OTHER-PC'
-            $otherComputer = Get-LanRemoteAccessPlan -EnableWinRM -Address '192.168.50.201'
+    It 'allows Nagios only for WinRM on the dedicated Oss PCs' {
+        foreach ($address in '192.168.50.200', '192.168.50.201', '192.168.50.203') {
+            $plan = Get-LanRemoteAccessPlan -EnableWinRM -Address $address
+            ($plan.WinRMRemoteAddresses -join ',') | Should Be '192.168.50.0/24,10.6.0.3,10.6.0.4'
+            ($plan.PingRemoteAddresses -join ',') | Should Be '192.168.50.0/24,10.6.0.3'
         }
-        finally {
-            $env:COMPUTERNAME = $originalComputer
-        }
-        ($plan.WinRMRemoteAddresses -join ',') | Should Be '192.168.50.0/24,10.6.0.3,10.6.0.4'
-        ($otherAddress.WinRMRemoteAddresses -join ',') | Should Be '192.168.50.0/24,10.6.0.3'
-        ($otherComputer.WinRMRemoteAddresses -join ',') | Should Be '192.168.50.0/24,10.6.0.3'
-        ($plan.PingRemoteAddresses -join ',') | Should Be '192.168.50.0/24,10.6.0.3'
+        $reception = Get-LanRemoteAccessPlan -EnableWinRM -Address '192.168.0.81'
+        ($reception.WinRMRemoteAddresses -join ',') | Should Be '192.168.0.0/24,10.6.0.3,10.6.0.4'
+        $unrelated = Get-LanRemoteAccessPlan -EnableWinRM -Address '192.168.0.82'
+        ($unrelated.WinRMRemoteAddresses -join ',') | Should Be '192.168.0.0/24,10.6.0.3'
+
+        $plan = Get-LanRemoteAccessPlan -EnableRemoteDesktop -EnableWinRM -Address '192.168.50.201'
         Mock Set-NetFirewallRule {}
         Set-LanRemoteAccessRuleScope -Plan $plan
         Assert-MockCalled Set-NetFirewallRule -Times 2 -Exactly -Scope It -ParameterFilter {
