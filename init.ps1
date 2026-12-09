@@ -7,6 +7,7 @@
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
 # 2026-12-09 - Voeg de keuze toe om VS Code voor een update te sluiten - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
+# 2026-12-09 - Vraag zo nodig om WinGet-registratie voor het uitvoerende account - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 <#
 .SYNOPSIS
 Start Jinda setup: choose options first, optionally install software, then configure Windows.
@@ -19,6 +20,10 @@ USInternational (default) or US.
 .PARAMETER RepairWinGet
 Repairs WinGet using Microsoft.WinGet.Client and checks its source before installing
 software. Only runs when this switch is specified and app installation is enabled.
+.PARAMETER RegisterWinGet
+Ask (default), Yes or No. Register the existing App Installer for this Windows
+account if WinGet apps were selected and the package is missing for this account.
+The prompt defaults to Yes. Without an interactive console, Ask skips WinGet apps.
 .PARAMETER InstallApps
 Legacy choice for both app groups. Yes or No fills in any group whose choice is still Ask.
 .PARAMETER InstallEssentialApps
@@ -63,6 +68,7 @@ param(
     [ValidateSet('US', 'USInternational')]
     [string]$Keyboard = 'USInternational',
     [switch]$RepairWinGet,
+    [ValidateSet('Ask', 'Yes', 'No')][string]$RegisterWinGet = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallApps = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$RemoteDesktop = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$PowerShellRemoting = 'Ask',
@@ -236,6 +242,31 @@ function Get-JindaWireGuardManagementAddress {
 
 # END shared runtime.
 
+function Test-JindaWinGetRegistrationNeeded {
+    if (Get-Command -Name winget.exe -CommandType Application -ErrorAction SilentlyContinue) { return $false }
+    if (Get-AppxPackage -Name Microsoft.DesktopAppInstaller -ErrorAction Stop) { return $false }
+    return [bool](Get-AppxPackage -AllUsers -Name Microsoft.DesktopAppInstaller -ErrorAction Stop)
+}
+
+function Register-JindaExistingWinGet {
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $false
+    Write-Host "Registering the existing App Installer for $env:USERNAME..."
+    $windowsPowerShell = Get-JindaWindowsPowerShell
+    & $windowsPowerShell -NoProfile -NonInteractive -Command '$ErrorActionPreference = "Stop"; Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "App Installer registration failed (exit code $LASTEXITCODE)." }
+
+    $winget = $null
+    for ($attempt = 0; $attempt -lt 10; $attempt++) {
+        $winget = Get-Command -Name winget.exe -CommandType Application -ErrorAction SilentlyContinue
+        if ($winget) { break }
+        Start-Sleep -Seconds 1
+    }
+    if (-not $winget) { throw 'WinGet is unavailable after registration. Reopen PowerShell and run setup again.' }
+    & $winget.Source --version | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "WinGet verification failed after registration (exit code $LASTEXITCODE)." }
+}
+
 function Repair-JindaWinGet {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param()
@@ -277,9 +308,13 @@ function Read-JindaYesNo {
     }
 }
 
+function Test-JindaInteractiveConsole {
+    return ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and
+        [Environment]::GetCommandLineArgs() -notcontains '-NonInteractive')
+}
+
 function Test-JindaDesktopSession {
-    if (-not [Environment]::UserInteractive -or [Console]::IsInputRedirected -or
-        [Environment]::GetCommandLineArgs() -contains '-NonInteractive') { return $false }
+    if (-not (Test-JindaInteractiveConsole)) { return $false }
 
     $sessionId = (Get-Process -Id $PID -ErrorAction Stop).SessionId
     if ($sessionId -eq 0) { return $false }
@@ -577,6 +612,7 @@ function Invoke-JindaInitialization {
         [ValidateSet('US', 'USInternational')]
         [string]$Keyboard = 'USInternational',
         [switch]$RepairWinGet,
+        [ValidateSet('Ask', 'Yes', 'No')][string]$RegisterWinGet = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$InstallApps = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$RemoteDesktop = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$PowerShellRemoting = 'Ask',
@@ -622,6 +658,20 @@ function Invoke-JindaInitialization {
         LanIPAddress = $LanIPAddress
     }
     $options = Get-JindaSetupOptions @choices
+    $registerExistingWinGet = $false
+    $wingetAppsRequested = $options.InstallEssentialApps -or $options.InstallOptionalApps -or $options.InstallClamAV
+    if ($wingetAppsRequested -and (Test-JindaWinGetRegistrationNeeded)) {
+        if ($RegisterWinGet -ne 'Ask' -or (Test-JindaInteractiveConsole)) {
+            $registerExistingWinGet = Read-JindaYesNo -Prompt 'Register WinGet for this Windows account?' -Choice $RegisterWinGet -Default $true
+        }
+        if (-not $registerExistingWinGet) {
+            Write-Warning 'WinGet registration was not selected. Skipping WinGet apps and continuing setup.'
+            $options.InstallEssentialApps = $false
+            $options.InstallOptionalApps = $false
+            $options.InstallClamAV = $false
+            $options.CloseVSCodeForUpdate = $false
+        }
+    }
     $installAppsSelected = $options.InstallEssentialApps -or $options.InstallOptionalApps
     $wingetAppsSelected = $installAppsSelected -or $options.InstallClamAV
     $installSoftwareSelected = $wingetAppsSelected -or $options.InstallYodeck -or $options.InstallXibo -or $options.OpenSSH
@@ -640,6 +690,7 @@ function Invoke-JindaInitialization {
         'Uninstall Discord' = $options.RemoveDiscord
         'Restrict Chrome downloads to the Downloads folder' = $options.LockChromeDownloads
         'Check for Windows updates' = $options.CheckWindowsUpdates
+        'Register WinGet for this Windows account' = $registerExistingWinGet
         'Repair WinGet' = ($RepairWinGet -and $wingetAppsSelected)
     }
     Write-Host ''
@@ -674,6 +725,7 @@ function Invoke-JindaInitialization {
 
     $installCode = 0
     if ($installSoftwareSelected) {
+        if ($registerExistingWinGet) { Register-JindaExistingWinGet }
         if ($RepairWinGet -and $wingetAppsSelected) { Repair-JindaWinGet }
         $installArguments = @()
         if ($options.OpenSSH) {
@@ -743,12 +795,14 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($LockChromeDownloads -ne 'Ask') { $scriptArguments += @('-LockChromeDownloads', $LockChromeDownloads) }
         if ($CheckWindowsUpdates -ne 'Ask') { $scriptArguments += @('-CheckWindowsUpdates', $CheckWindowsUpdates) }
         if ($RepairWinGet) { $scriptArguments += '-RepairWinGet' }
+        if ($RegisterWinGet -ne 'Ask') { $scriptArguments += @('-RegisterWinGet', $RegisterWinGet) }
         if ($LanIPAddress) { $scriptArguments += @('-LanIPAddress', $LanIPAddress) }
         if ($SshPublicKey) { $scriptArguments += @('-SshPublicKey', $SshPublicKey) }
         $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -WhatIf:$WhatIfPreference -Work {
             $setup = @{
                 Keyboard = $Keyboard
                 RepairWinGet = $RepairWinGet
+                RegisterWinGet = $RegisterWinGet
                 InstallApps = $InstallApps
                 InstallEssentialApps = $InstallEssentialApps
                 CloseVSCodeForUpdate = $CloseVSCodeForUpdate

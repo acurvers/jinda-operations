@@ -103,6 +103,17 @@ RDP, WinRM en SSH gebruiken dezelfde LAN-keuze.
 Met **Y** bij verwijderen ruimt de configuratie de Windows-apps LinkedIn en Microsoft Solitaire Collection op
 voor bestaande gebruikers en haalt ze uit de standaardinstallatie voor nieuwe gebruikers. Dit werkt ook als je beide appgroepen overslaat.
 
+## WinGet registreren voor het huidige account
+
+Als WinGet-apps zijn gekozen en de bestaande App Installer nog niet voor het
+uitvoerende Windows-account is geregistreerd, vraagt init
+`Register WinGet for this Windows account? [Y/n]`. Bij **Ja** registreert init
+het bestaande pakket en controleert het of WinGet start. Bij **Nee** worden de
+WinGet-apps overgeslagen en gaat de Windows-configuratie door. Gebruik
+`-RegisterWinGet Yes` bij een niet-interactieve installatie die de registratie mag
+uitvoeren. In een niet-interactieve sessie zonder expliciete keuze slaat init de
+WinGet-apps over als registratie nodig is.
+
 ## Optioneel WinGet-herstel
 
 Bij WinGet-bronfouten zoals `0x8A15000F` gebruik je dezelfde oneliner met

@@ -6,7 +6,70 @@
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
 # 2026-12-09 - Test doorgifte van de VS Code-keuze aan het installatiescript - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
+# 2026-12-09 - Test voorwaardelijke WinGet-registratie en doorgaan na Nee - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'init.ps1')
+
+function Invoke-JindaTestAppInstallerRegistration {
+    $script:registrationArguments = @($args)
+    $global:LASTEXITCODE = $script:registrationExitCode
+}
+
+function Invoke-JindaTestRegisteredWinGet {
+    $script:registeredWinGetArguments = @($args)
+    $global:LASTEXITCODE = 0
+    'v1.29.380'
+}
+
+Describe 'Registration of an existing App Installer' {
+    BeforeEach {
+        $script:registrationArguments = @()
+        $script:registrationExitCode = 0
+        $script:registeredWinGetArguments = @()
+        Mock Write-Host {}
+        Mock Get-Command {} -ParameterFilter { $Name -eq 'winget.exe' }
+        Mock Get-AppxPackage {} -ParameterFilter { $Name -eq 'Microsoft.DesktopAppInstaller' }
+        Mock Get-AppxPackage { [pscustomobject]@{ Name = 'Microsoft.DesktopAppInstaller' } } -ParameterFilter {
+            $AllUsers -and $Name -eq 'Microsoft.DesktopAppInstaller'
+        }
+        Mock Get-JindaWindowsPowerShell { 'Invoke-JindaTestAppInstallerRegistration' }
+    }
+
+    It 'detects an existing package that is not registered for this account' {
+        Test-JindaWinGetRegistrationNeeded | Should Be $true
+    }
+
+    It 'skips registration when the WinGet command is already available' {
+        Mock Get-Command { [pscustomobject]@{ Source = 'Invoke-JindaTestRegisteredWinGet' } } -ParameterFilter { $Name -eq 'winget.exe' }
+        Test-JindaWinGetRegistrationNeeded | Should Be $false
+        Assert-MockCalled Get-AppxPackage -Times 0 -Exactly -Scope It
+    }
+
+    It 'does not try to register an App Installer already registered for this account' {
+        Mock Get-AppxPackage { [pscustomobject]@{ Name = 'Microsoft.DesktopAppInstaller' } } -ParameterFilter {
+            -not $AllUsers -and $Name -eq 'Microsoft.DesktopAppInstaller'
+        }
+        Test-JindaWinGetRegistrationNeeded | Should Be $false
+        Assert-MockCalled Get-AppxPackage -Times 0 -Exactly -Scope It -ParameterFilter { $AllUsers }
+    }
+
+    It 'does not treat an entirely absent package as a registration issue' {
+        Mock Get-AppxPackage {} -ParameterFilter { $AllUsers -and $Name -eq 'Microsoft.DesktopAppInstaller' }
+        Test-JindaWinGetRegistrationNeeded | Should Be $false
+    }
+
+    It 'registers the existing package and verifies that the resolved WinGet executable starts' {
+        Mock Get-Command { [pscustomobject]@{ Source = 'Invoke-JindaTestRegisteredWinGet' } } -ParameterFilter { $Name -eq 'winget.exe' }
+        Register-JindaExistingWinGet
+        ($script:registrationArguments -join ' ') | Should Match '-NonInteractive -Command .*Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe'
+        ($script:registeredWinGetArguments -join ' ') | Should Be '--version'
+    }
+
+    It 'reports a failure from the registration command before checking WinGet' {
+        $script:registrationExitCode = 1
+        { Register-JindaExistingWinGet } | Should Throw 'App Installer registration failed'
+        Assert-MockCalled Get-Command -Times 0 -Exactly -Scope It -ParameterFilter { $Name -eq 'winget.exe' }
+    }
+}
 
 Describe 'Reporting Windows version and update status' {
     BeforeEach {
@@ -130,6 +193,8 @@ Describe 'Initialization orchestrates the two existing scripts' {
         }
         Mock New-Item {}
         Mock Repair-JindaWinGet { $script:initEvents.Add('repair') }
+        Mock Test-JindaWinGetRegistrationNeeded { $false }
+        Mock Register-JindaExistingWinGet { $script:initEvents.Add('register') }
         Mock Uninstall-JindaDiscord {}
         Mock Test-Path { $script:initEvents.Add("validate:$LiteralPath"); $true }
         Mock Invoke-WebRequest { throw 'Unexpected download' }
@@ -198,6 +263,64 @@ Describe 'Initialization orchestrates the two existing scripts' {
     It 'does not repair WinGet unless requested' {
         Invoke-JindaInitialization | Should Be 0
         Assert-MockCalled Repair-JindaWinGet -Times 0 -Exactly -Scope It
+        Assert-MockCalled Register-JindaExistingWinGet -Times 0 -Exactly -Scope It
+    }
+
+    It 'offers WinGet registration with a Yes default before running the installer' {
+        Mock Test-JindaWinGetRegistrationNeeded { $true }
+        Mock Test-JindaInteractiveConsole { $true }
+        Mock Read-Host { '' }
+        Invoke-JindaInitialization | Should Be 0
+        Assert-MockCalled Read-Host -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Prompt -eq 'Register WinGet for this Windows account? [Y/n]'
+        }
+        ($script:initEvents -join ';') | Should Match 'validate:.*skip-apps\.conf;register;run:.*install-software\.ps1'
+    }
+
+    It 'keeps WinRM and OpenSSH selected when WinGet registration is declined' {
+        Mock Test-JindaWinGetRegistrationNeeded { $true }
+        Mock Get-JindaSetupOptions {
+            [pscustomobject]@{
+                InstallEssentialApps = $true; InstallOptionalApps = $true; InstallClamAV = $true
+                CloseVSCodeForUpdate = $true; OpenSSH = $true; PowerShellRemoting = $true
+                LanIPAddress = '192.168.50.201'
+            }
+        }
+        Invoke-JindaInitialization -RegisterWinGet No -RepairWinGet | Should Be 0
+        $script:initLaunches.Count | Should Be 2
+        ($script:initLaunches[0].Arguments -contains '-EnableOpenSSH') | Should Be $true
+        ($script:initLaunches[0].Arguments -contains '-SkipApps') | Should Be $true
+        $script:initLaunches[0].Arguments -contains '-InstallClamAV' | Should Be $false
+        $script:initLaunches[0].Arguments -contains '-CloseVSCodeForUpdate' | Should Be $false
+        ($script:initLaunches[1].Arguments -contains '-EnableWinRM') | Should Be $true
+        Assert-MockCalled Register-JindaExistingWinGet -Times 0 -Exactly -Scope It
+        Assert-MockCalled Repair-JindaWinGet -Times 0 -Exactly -Scope It
+    }
+
+    It 'skips WinGet apps without a prompt in a non-interactive session unless explicitly allowed' {
+        Mock Test-JindaWinGetRegistrationNeeded { $true }
+        Mock Test-JindaInteractiveConsole { $false }
+        Mock Read-Host { throw 'Unexpected prompt' }
+        Mock Get-JindaSetupOptions {
+            [pscustomobject]@{
+                InstallEssentialApps = $true; InstallOptionalApps = $false
+                InstallClamAV = $false; CloseVSCodeForUpdate = $false
+            }
+        }
+        Invoke-JindaInitialization | Should Be 0
+        $script:initLaunches.Count | Should Be 1
+        $script:initLaunches[0].Path | Should Match 'set-windows-english\.ps1$'
+        Assert-MockCalled Read-Host -Times 0 -Exactly -Scope It
+        Assert-MockCalled Register-JindaExistingWinGet -Times 0 -Exactly -Scope It
+    }
+
+    It 'registers in non-interactive mode when explicitly allowed' {
+        Mock Test-JindaWinGetRegistrationNeeded { $true }
+        Mock Test-JindaInteractiveConsole { $false }
+        Mock Read-Host { throw 'Unexpected prompt' }
+        Invoke-JindaInitialization -RegisterWinGet Yes | Should Be 0
+        Assert-MockCalled Register-JindaExistingWinGet -Times 1 -Exactly -Scope It
+        Assert-MockCalled Read-Host -Times 0 -Exactly -Scope It
     }
 
     It 'passes only the selected player when both app groups are declined' {
@@ -442,6 +565,7 @@ Describe 'Initialization entry point forwards the repair switch' {
         Mock Test-JindaAdministrator { $false }
         Mock Invoke-JindaWindowsHelloPinSetup { 'Settings opened' }
         $RepairWinGet = $true
+        $RegisterWinGet = 'Yes'
         $Keyboard = 'US'
         $InstallApps = 'No'
         $InstallEssentialApps = 'Yes'
@@ -460,6 +584,7 @@ Describe 'Initialization entry point forwards the repair switch' {
         Assert-MockCalled Invoke-JindaWindowsHelloPinSetup -Times 1 -Exactly -Scope It
         Assert-MockCalled Invoke-JindaChildProcess -Times 1 -Exactly -Scope It -ParameterFilter {
             $Elevate -and $ScriptArguments -contains '-RepairWinGet' -and
+            ($ScriptArguments -join ' ') -match '-RegisterWinGet Yes' -and
             $ScriptArguments -contains '-RuntimeReady' -and $ScriptArguments -contains 'US' -and
             ($ScriptArguments -join ' ') -match '-InstallApps No -RemoteDesktop Yes -PowerShellRemoting No' -and
             ($ScriptArguments -join ' ') -match '-OpenSSH Yes' -and
@@ -487,12 +612,13 @@ Describe 'Initialization entry point forwards the repair switch' {
 
     It 'passes the switch into initialization once already elevated' {
         $RepairWinGet = $true
+        $RegisterWinGet = 'Yes'
         $OpenSSH = 'Yes'
         $InstallEssentialApps = 'No'
         $InstallOptionalApps = 'Yes'
         & $script:initEntry
         Assert-MockCalled Invoke-JindaInitialization -Times 1 -Exactly -Scope It -ParameterFilter {
-            $RepairWinGet -and $OpenSSH -eq 'Yes' -and $InstallEssentialApps -eq 'No' -and $InstallOptionalApps -eq 'Yes'
+            $RepairWinGet -and $RegisterWinGet -eq 'Yes' -and $OpenSSH -eq 'Yes' -and $InstallEssentialApps -eq 'No' -and $InstallOptionalApps -eq 'Yes'
         }
     }
 
