@@ -40,6 +40,7 @@ hun eigen taalinstelling.
 | --- | --- | --- |
 | Set up a Windows Hello PIN for this Windows account? | Nee | Slaat Windows Hello over |
 | Install essential apps (TeamViewer, PowerShell 7, VS Code, Everything, Notepad++, Chrome, LastPass and Git Bash)? | Ja | Slaat de acht essentiële apps over |
+| Stop VS Code if needed for update? | Ja | Laat een geopend VS Code-venster met rust en stelt de update uit zolang VS Code draait. |
 | Install optional apps? | Nee | Slaat de overige apps over |
 | Install projection players? | Nee | Slaat de twee playervragen over |
 | Install Yodeck Player? | Nee | Verschijnt na Yes bij projectieplayers |

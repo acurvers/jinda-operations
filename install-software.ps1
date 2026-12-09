@@ -1,11 +1,12 @@
 #Requires -Version 5.1
 # Auteur oorspronkelijke versie: Onbekend
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-11-26
+# Laatste wijziging: 2026-12-09
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
 # 2026-11-26 - Codex (AI): PowerShell via OpenSSH - Onderzoek WiFi- en routerproblemen - codex://threads/01a1b634-cd12-7cb3-b767-b3fee1874916
 # 2026-11-26 - Codex (AI): Startcontrole vanuit de volledige PowerShell-installatie - Onderzoek WiFi- en routerproblemen - codex://threads/01a1b634-cd12-7cb3-b767-b3fee1874916
+# 2026-12-09 - Codex (AI): Sluit VS Code op verzoek voor een beschikbare update - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # Doel: Installatie van geselecteerde Windows-software en OpenSSH.
 <#
 .SYNOPSIS
@@ -17,8 +18,9 @@ Installs for all users where supported. Existing WinGet apps are updated when
 a newer version is available from the selected source.
 Requests administrator privileges and selects the latest installed stable PowerShell 7+.
 Package and source agreements are accepted automatically.
-A Chrome failure produces a warning and installation continues.
-Failures for all other apps stop installation.
+A Chrome failure produces a warning and installation continues. A VS Code
+update is deferred if the running editor cannot be closed normally.
+Other installation failures stop installation.
 .PARAMETER EnableOpenSSH
 Opt in to installing OpenSSH client/server and enabling the SSH service and LAN firewall rule.
 Without this switch, existing OpenSSH installation and settings are left unchanged.
@@ -31,6 +33,8 @@ Optional Ed25519 public key for the enabled local Windows accounts when OpenSSH 
 Skip the regular apps. Explicitly selected components are still installed.
 .PARAMETER AppGroup
 Select Essential, Optional or All (default) when running this script directly.
+.PARAMETER CloseVSCodeForUpdate
+Allow a normal close of VS Code in this desktop session when an update is available.
 .PARAMETER InstallYodeck
 Install Yodeck Player independently of the regular app group.
 .PARAMETER InstallXibo
@@ -45,6 +49,7 @@ param(
     [string]$LanIPAddress,
     [string]$SshPublicKey,
     [ValidateSet('All', 'Essential', 'Optional')][string]$AppGroup = 'All',
+    [switch]$CloseVSCodeForUpdate,
     [Parameter(DontShow = $true)][switch]$RuntimeReady,
     [switch]$InstallYodeck,
     [switch]$InstallXibo,
@@ -860,11 +865,56 @@ function Update-JindaWinGetSource {
     }
 }
 
+function Get-JindaVSCodeInstallDecision {
+    param([string]$WingetPath, [switch]$CloseVSCodeForUpdate)
+
+    $codeProcesses = @(Get-Process -Name Code -ErrorAction SilentlyContinue)
+    if ($codeProcesses.Count -eq 0) { return 'Install' }
+
+    $updates = @(& $WingetPath list --id Microsoft.VisualStudioCode --exact --source winget --scope machine `
+        --upgrade-available --accept-source-agreements --disable-interactivity)
+    $exitCode = '{0:X8}' -f ($LASTEXITCODE -band 0xFFFFFFFFL)
+    if ($exitCode -ne '00000000') {
+        Write-Warning "VS Code is open and WinGet could not confirm an update (0x$exitCode). Skipping VS Code."
+        return 'Skip'
+    }
+    if (-not ($updates -match '\sMicrosoft\.VisualStudioCode\s+\S+\s+\S+')) {
+        return 'Current'
+    }
+
+    if (-not $CloseVSCodeForUpdate) {
+        Write-Warning 'VS Code is open. Close permission was declined; skipping its update.'
+        return 'Skip'
+    }
+    $sessionId = (Get-Process -Id $PID).SessionId
+    if ($env:TERM_PROGRAM -eq 'vscode' -or $env:VSCODE_PID -or $sessionId -eq 0 -or
+        @($codeProcesses | Where-Object { $_.SessionId -ne $sessionId }).Count) {
+        Write-Warning 'Run setup from a separate PowerShell window on the same desktop as VS Code to close it for an update. Skipping VS Code.'
+        return 'Skip'
+    }
+
+    $windows = @($codeProcesses | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })
+    if ($windows.Count) {
+        Write-Host 'Closing VS Code for its update. Respond to any save prompt in VS Code.'
+        foreach ($process in $windows) {
+            try { $null = $process.CloseMainWindow() }
+            catch { Write-Verbose $_.Exception.Message }
+        }
+        Wait-Process -Id $codeProcesses.Id -Timeout 20 -ErrorAction SilentlyContinue
+    }
+    if (Get-Process -Name Code -ErrorAction SilentlyContinue) {
+        Write-Warning 'VS Code is still running. Skipping its update.'
+        return 'Skip'
+    }
+    return 'Install'
+}
+
 function Install-JindaSoftware {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
         [switch]$EnableOpenSSH, [switch]$SkipApps, [string]$LanIPAddress, [string]$SshPublicKey,
         [ValidateSet('All', 'Essential', 'Optional')][string]$AppGroup = 'All',
+        [switch]$CloseVSCodeForUpdate,
         [switch]$InstallYodeck, [switch]$InstallXibo, [switch]$InstallClamAV
     )
 
@@ -966,6 +1016,15 @@ function Install-JindaSoftware {
         if (-not $PSCmdlet.ShouldProcess($package.Name, 'Install using WinGet')) {
             continue
         }
+        if ($package.Id -eq 'Microsoft.VisualStudioCode') {
+            $decision = Get-JindaVSCodeInstallDecision -WingetPath $winget.Source -CloseVSCodeForUpdate:$CloseVSCodeForUpdate
+            if ($decision -eq 'Skip') { continue }
+            if ($decision -eq 'Current') {
+                Write-Host 'VS Code: WinGet reports no available update.'
+                Install-JindaVSCodePowerShellExtension
+                continue
+            }
+        }
         $wingetArguments = @(
             'install', '--id', $package.Id, '--exact', '--source', $package.Source,
             '--silent',
@@ -1019,13 +1078,14 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($EnableOpenSSH) { $scriptArguments += '-EnableOpenSSH' }
         if ($SkipApps) { $scriptArguments += '-SkipApps' }
         if ($AppGroup -ne 'All') { $scriptArguments += @('-AppGroup', $AppGroup) }
+        if ($CloseVSCodeForUpdate) { $scriptArguments += '-CloseVSCodeForUpdate' }
         if ($InstallYodeck) { $scriptArguments += '-InstallYodeck' }
         if ($InstallXibo) { $scriptArguments += '-InstallXibo' }
         if ($InstallClamAV) { $scriptArguments += '-InstallClamAV' }
         if ($LanIPAddress) { $scriptArguments += @('-LanIPAddress', $LanIPAddress) }
         if ($SshPublicKey) { $scriptArguments += @('-SshPublicKey', $SshPublicKey) }
         $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -WhatIf:$WhatIfPreference -Work {
-            if (Install-JindaSoftware -EnableOpenSSH:$EnableOpenSSH -SkipApps:$SkipApps -AppGroup $AppGroup -LanIPAddress $LanIPAddress -SshPublicKey $SshPublicKey -InstallYodeck:$InstallYodeck -InstallXibo:$InstallXibo -InstallClamAV:$InstallClamAV) { return 3010 }
+            if (Install-JindaSoftware -EnableOpenSSH:$EnableOpenSSH -SkipApps:$SkipApps -AppGroup $AppGroup -CloseVSCodeForUpdate:$CloseVSCodeForUpdate -LanIPAddress $LanIPAddress -SshPublicKey $SshPublicKey -InstallYodeck:$InstallYodeck -InstallXibo:$InstallXibo -InstallClamAV:$InstallClamAV) { return 3010 }
             return 0
         }
         exit $exitCode

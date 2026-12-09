@@ -1,3 +1,11 @@
+# Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
+# Datum aanmaak: 2026-10-11
+# Laatste wijziging: 2026-12-09
+# Doel: De Windows-setup en doorgifte van opties aan installatiescripts offline testen.
+# AI-chatnaam: Onbekend
+# AI-chatlink: Onbekend
+# Wijzigingshistorie:
+# 2026-12-09 - Test doorgifte van de VS Code-keuze aan het installatiescript - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'init.ps1')
 
 Describe 'Reporting Windows version and update status' {
@@ -169,20 +177,21 @@ Describe 'Initialization orchestrates the two existing scripts' {
         ($script:initLaunches[1].Arguments -join ' ') | Should Be '-Keyboard US'
     }
 
-    It 'passes only the selected app group to the installer' -TestCases @(
-        @{ Essential = $true; Optional = $false; Group = 'Essential' }
-        @{ Essential = $false; Optional = $true; Group = 'Optional' }
+    It 'passes the selected app group and VS Code choice to the installer' -TestCases @(
+        @{ Essential = $true; Optional = $false; Expected = '-AppGroup Essential -CloseVSCodeForUpdate' }
+        @{ Essential = $false; Optional = $true; Expected = '-AppGroup Optional' }
     ) {
-        param($Essential, $Optional, $Group)
+        param($Essential, $Optional, $Expected)
         $script:appChoices = [pscustomobject]@{
             InstallEssentialApps = $Essential; InstallOptionalApps = $Optional
+            CloseVSCodeForUpdate = $Essential
             RemoteDesktop = $false; PowerShellRemoting = $false; OpenSSH = $false
             RemoveBundledApps = $false; LanIPAddress = ''
         }
         Mock Get-JindaSetupOptions { $script:appChoices }
         Invoke-JindaInitialization -RepairWinGet | Should Be 0
         $script:initLaunches.Count | Should Be 2
-        ($script:initLaunches[0].Arguments -join ' ') | Should Be "-AppGroup $Group"
+        ($script:initLaunches[0].Arguments -join ' ') | Should Be $Expected
         Assert-MockCalled Repair-JindaWinGet -Times 1 -Exactly -Scope It
     }
 

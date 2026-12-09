@@ -1,4 +1,12 @@
 #Requires -Version 5.1
+# Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
+# Datum aanmaak: 2026-10-11
+# Laatste wijziging: 2026-12-09
+# Doel: Jinda-installatie en optionele Windows-configuratie starten.
+# AI-chatnaam: Onbekend
+# AI-chatlink: Onbekend
+# Wijzigingshistorie:
+# 2026-12-09 - Voeg de keuze toe om VS Code voor een update te sluiten - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 <#
 .SYNOPSIS
 Start Jinda setup: choose options first, optionally install software, then configure Windows.
@@ -15,6 +23,8 @@ software. Only runs when this switch is specified and app installation is enable
 Legacy choice for both app groups. Yes or No fills in any group whose choice is still Ask.
 .PARAMETER InstallEssentialApps
 Ask (default), Yes or No. The question defaults to Yes.
+.PARAMETER CloseVSCodeForUpdate
+Ask (default), Yes or No. Allows a normal close if a VS Code update is available. Defaults to Yes at the prompt.
 .PARAMETER InstallOptionalApps
 Ask (default), Yes or No. The question defaults to No.
 .PARAMETER InstallProjectionPlayers
@@ -61,6 +71,7 @@ param(
     [string]$SshPublicKey,
     [ValidateSet('Ask', 'Yes', 'No')][string]$RemoveBundledApps = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallEssentialApps = 'Ask',
+    [ValidateSet('Ask', 'Yes', 'No')][string]$CloseVSCodeForUpdate = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallOptionalApps = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$WindowsHelloPin = 'Ask',
     [Parameter(DontShow = $true)]
@@ -512,7 +523,7 @@ function Get-JindaSetupOptions {
         [string]$InstallApps = 'Ask', [string]$RemoteDesktop = 'Ask',
         [string]$PowerShellRemoting = 'Ask', [string]$OpenSSH = 'Ask',
         [string]$LanIPAddress, [string]$RemoveBundledApps = 'Ask', [string]$RemoveDiscord = 'Ask',
-        [string]$InstallEssentialApps = 'Ask', [string]$InstallOptionalApps = 'Ask',
+        [string]$InstallEssentialApps = 'Ask', [string]$CloseVSCodeForUpdate = 'Ask', [string]$InstallOptionalApps = 'Ask',
         [string]$InstallProjectionPlayers = 'Ask', [string]$InstallYodeck = 'Ask', [string]$InstallXibo = 'Ask',
         [string]$InstallClamAV = 'Ask', [string]$LockChromeDownloads = 'Ask', [string]$CheckWindowsUpdates = 'Ask'
     )
@@ -520,6 +531,10 @@ function Get-JindaSetupOptions {
     if ($InstallEssentialApps -eq 'Ask') { $InstallEssentialApps = $InstallApps }
     if ($InstallOptionalApps -eq 'Ask') { $InstallOptionalApps = $InstallApps }
     $essential = Read-JindaYesNo -Prompt 'Install essential apps (TeamViewer, PowerShell 7, VS Code, Everything, Notepad++, Chrome, LastPass and Git Bash)?' -Choice $InstallEssentialApps -Default $true
+    $closeVSCode = $false
+    if ($essential -and ($CloseVSCodeForUpdate -ne 'Ask' -or (Test-JindaDesktopSession))) {
+        $closeVSCode = Read-JindaYesNo -Prompt 'Stop VS Code if needed for update?' -Choice $CloseVSCodeForUpdate -Default $true
+    }
     $optional = Read-JindaYesNo -Prompt 'Install optional apps?' -Choice $InstallOptionalApps
     $yodeck = $false
     $xibo = $false
@@ -542,6 +557,7 @@ function Get-JindaSetupOptions {
     if ($rdp -or $winrm -or $ssh) { $lan = Select-JindaLanAddress -Address $LanIPAddress }
     [pscustomobject]@{
         InstallEssentialApps = $essential; InstallOptionalApps = $optional
+        CloseVSCodeForUpdate = $closeVSCode
         InstallYodeck = $yodeck; InstallXibo = $xibo
         InstallClamAV = $clamAV
         RemoteDesktop = $rdp; PowerShellRemoting = $winrm
@@ -570,6 +586,7 @@ function Invoke-JindaInitialization {
         [ValidateSet('Ask', 'Yes', 'No')][string]$RemoveBundledApps = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$RemoveDiscord = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$InstallEssentialApps = 'Ask',
+        [ValidateSet('Ask', 'Yes', 'No')][string]$CloseVSCodeForUpdate = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$InstallOptionalApps = 'Ask',
         [string]$WindowsHelloStatus = 'Not checked',
         [ValidateSet('Ask', 'Yes', 'No')][string]$InstallProjectionPlayers = 'Ask',
@@ -589,6 +606,7 @@ function Invoke-JindaInitialization {
     $choices = @{
         InstallApps = $InstallApps
         InstallEssentialApps = $InstallEssentialApps
+        CloseVSCodeForUpdate = $CloseVSCodeForUpdate
         InstallOptionalApps = $InstallOptionalApps
         InstallProjectionPlayers = $InstallProjectionPlayers
         InstallYodeck = $InstallYodeck
@@ -610,6 +628,7 @@ function Invoke-JindaInitialization {
 
     $selectedActions = [ordered]@{
         'Install essential apps' = $options.InstallEssentialApps
+        'Stop VS Code if needed for update' = $options.CloseVSCodeForUpdate
         'Install optional apps' = $options.InstallOptionalApps
         'Install Yodeck Player' = $options.InstallYodeck
         'Install Xibo Player' = $options.InstallXibo
@@ -669,6 +688,7 @@ function Invoke-JindaInitialization {
         if ($options.InstallYodeck) { $installArguments += '-InstallYodeck' }
         if ($options.InstallXibo) { $installArguments += '-InstallXibo' }
         if ($options.InstallClamAV) { $installArguments += '-InstallClamAV' }
+        if ($options.CloseVSCodeForUpdate) { $installArguments += '-CloseVSCodeForUpdate' }
         Write-Host 'Step 1/2: installing the selected software components.'
         $installCode = Invoke-JindaChildProcess -Executable (Get-JindaPowerShell) -ScriptPath $install -ScriptArguments $installArguments -NonInteractive
         if ($installCode -notin @(0, 3010)) { throw "Software installation failed (exit code $installCode). Configuration has not started." }
@@ -712,6 +732,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         $scriptArguments = @('-Keyboard', $Keyboard, '-InstallApps', $InstallApps, '-RemoteDesktop', $RemoteDesktop, '-PowerShellRemoting', $PowerShellRemoting, '-OpenSSH', $OpenSSH)
         if ($WindowsHelloStatus -ne 'Not checked') { $scriptArguments += @('-WindowsHelloStatus', $WindowsHelloStatus) }
         if ($InstallEssentialApps -ne 'Ask') { $scriptArguments += @('-InstallEssentialApps', $InstallEssentialApps) }
+        if ($CloseVSCodeForUpdate -ne 'Ask') { $scriptArguments += @('-CloseVSCodeForUpdate', $CloseVSCodeForUpdate) }
         if ($InstallOptionalApps -ne 'Ask') { $scriptArguments += @('-InstallOptionalApps', $InstallOptionalApps) }
         if ($InstallProjectionPlayers -ne 'Ask') { $scriptArguments += @('-InstallProjectionPlayers', $InstallProjectionPlayers) }
         if ($InstallYodeck -ne 'Ask') { $scriptArguments += @('-InstallYodeck', $InstallYodeck) }
@@ -730,6 +751,7 @@ if ($MyInvocation.InvocationName -ne '.') {
                 RepairWinGet = $RepairWinGet
                 InstallApps = $InstallApps
                 InstallEssentialApps = $InstallEssentialApps
+                CloseVSCodeForUpdate = $CloseVSCodeForUpdate
                 InstallOptionalApps = $InstallOptionalApps
                 InstallProjectionPlayers = $InstallProjectionPlayers
                 InstallYodeck = $InstallYodeck

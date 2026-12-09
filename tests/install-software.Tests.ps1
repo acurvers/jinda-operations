@@ -1,3 +1,11 @@
+# Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
+# Datum aanmaak: 2026-10-11
+# Laatste wijziging: 2026-12-09
+# Doel: De software-installatie en de WinGet-aanroepen offline testen.
+# AI-chatnaam: Onbekend
+# AI-chatlink: Onbekend
+# Wijzigingshistorie:
+# 2026-12-09 - Test het sluiten en overslaan van VS Code bij een update - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'install-software.ps1')
 
 function Invoke-JindaFakeWinget {
@@ -12,6 +20,11 @@ function Invoke-JindaFakeWinget {
         $script:wingetUpgradeCalls.Add(@($args))
         $global:LASTEXITCODE = $script:wingetUpgradeExitCode
         Write-Output 'Simulated WinGet self-update output'
+        return
+    }
+    if ($args[0] -eq 'list') {
+        $global:LASTEXITCODE = $script:vsCodeListExitCode
+        if ($script:vsCodeUpdateAvailable) { Write-Output 'Visual Studio Code   Microsoft.VisualStudioCode   1.148.0   1.149.0' }
         return
     }
     $script:wingetCalls.Add(@($args))
@@ -90,6 +103,9 @@ Describe 'All requested Jinda applications' {
         $script:windowsSessionId = 1
         $script:wingetExitCodes = @(0) * 20
         $script:throwChrome = $false
+        $script:vsCodeListExitCode = 0
+        $script:vsCodeUpdateAvailable = $false
+        Mock Get-Process {} -ParameterFilter { $Name -contains 'Code' }
         Mock Get-JindaSkippedApps { @() }
         Mock Install-JindaYodeck { $script:appOrder.Add('Yodeck'); $false }
         Mock Install-JindaXibo { $script:appOrder.Add('Xibo'); $false }
@@ -107,6 +123,63 @@ Describe 'All requested Jinda applications' {
         } -ParameterFilter { $Name -eq 'Microsoft.Winget.Source' }
         Mock Add-AppxPackage { throw 'Unexpected AppX registration' }
         Mock Remove-Item {} -ParameterFilter { $LiteralPath -like '*jinda-winget-source-*.msix' }
+    }
+
+    It 'does not close the editor if no VS Code update is available' {
+        Mock Get-Process { [pscustomobject]@{ Id = 12345 } } -ParameterFilter { $Name -contains 'Code' }
+        Install-JindaSoftware -CloseVSCodeForUpdate | Should Be $false
+        $script:appOrder -contains 'Microsoft.VisualStudioCode' | Should Be $false
+        Assert-MockCalled Install-JindaVSCodePowerShellExtension -Times 1 -Exactly -Scope It
+    }
+
+    It 'skips a VS Code update when close permission is declined and continues with later apps' {
+        $script:vsCodeUpdateAvailable = $true
+        Mock Get-Process { [pscustomobject]@{ Id = 12345 } } -ParameterFilter { $Name -contains 'Code' }
+        Install-JindaSoftware | Should Be $false
+        $script:appOrder -contains 'Microsoft.VisualStudioCode' | Should Be $false
+        $script:appOrder -contains 'Notepad++.Notepad++' | Should Be $true
+    }
+
+    It 'requests a normal close and updates VS Code once it exits' {
+        $script:vsCodeUpdateAvailable = $true
+        $script:codeProcess = [pscustomobject]@{ Id = 12345; SessionId = 1; MainWindowHandle = [IntPtr]1; CloseRequested = $false }
+        $script:codeProcess | Add-Member ScriptMethod CloseMainWindow { $this.CloseRequested = $true; return $true }
+        Mock Get-Process {
+            if (-not $script:codeProcess.CloseRequested) { $script:codeProcess }
+        } -ParameterFilter { $Name -contains 'Code' }
+        Mock Wait-Process {}
+        Install-JindaSoftware -CloseVSCodeForUpdate | Should Be $false
+        $script:codeProcess.CloseRequested | Should Be $true
+        $script:appOrder -contains 'Microsoft.VisualStudioCode' | Should Be $true
+    }
+
+    It 'skips a VS Code update when the normal close does not finish' {
+        $script:vsCodeUpdateAvailable = $true
+        $script:codeProcess = [pscustomobject]@{ Id = 12345; SessionId = 1; MainWindowHandle = [IntPtr]1 }
+        $script:codeProcess | Add-Member ScriptMethod CloseMainWindow { return $false }
+        Mock Get-Process { $script:codeProcess } -ParameterFilter { $Name -contains 'Code' }
+        Mock Wait-Process {}
+        Install-JindaSoftware -CloseVSCodeForUpdate | Should Be $false
+        $script:appOrder -contains 'Microsoft.VisualStudioCode' | Should Be $false
+        $script:appOrder -contains 'Notepad++.Notepad++' | Should Be $true
+    }
+
+    It 'leaves VS Code open when it hosts the setup terminal' {
+        $script:vsCodeUpdateAvailable = $true
+        $script:codeProcess = [pscustomobject]@{ Id = 12345; SessionId = 1; MainWindowHandle = [IntPtr]1; CloseRequested = $false }
+        $script:codeProcess | Add-Member ScriptMethod CloseMainWindow { $this.CloseRequested = $true; return $true }
+        Mock Get-Process { $script:codeProcess } -ParameterFilter { $Name -contains 'Code' }
+        Mock Wait-Process {}
+        $originalTerminal = $env:TERM_PROGRAM
+        try {
+            $env:TERM_PROGRAM = 'vscode'
+            Install-JindaSoftware -CloseVSCodeForUpdate | Should Be $false
+        }
+        finally {
+            $env:TERM_PROGRAM = $originalTerminal
+        }
+        $script:codeProcess.CloseRequested | Should Be $false
+        $script:appOrder -contains 'Microsoft.VisualStudioCode' | Should Be $false
     }
 
     It 'installs and configures ClamAV independently of the regular app groups' {

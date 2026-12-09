@@ -1,3 +1,11 @@
+# Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
+# Datum aanmaak: 2026-11-04
+# Laatste wijziging: 2026-12-09
+# Doel: Opties en prompts voor de Windows-installatie testen.
+# AI-chatnaam: Onbekend
+# AI-chatlink: Onbekend
+# Wijzigingshistorie:
+# 2026-12-09 - Test de keuze voor het sluiten van VS Code - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'init.ps1')
 
 Describe 'Optional Windows Hello PIN enrollment' {
@@ -61,15 +69,17 @@ Describe 'Choices are collected once before unattended setup' {
         $script:prompts = New-Object 'System.Collections.Generic.List[string]'
         Mock Read-Host { $script:prompts.Add($Prompt); $script:answers.Dequeue() }
         Mock Test-JindaDiscordInstalled { $false }
+        Mock Test-JindaDesktopSession { $true }
         Mock Select-JindaLanAddress {
             [pscustomobject]@{ IPAddress = '10.20.30.40'; InterfaceAlias = 'Ethernet'; PrefixLength = 24 }
         }
     }
 
     It 'defaults to essential apps only and skips the individual player questions' {
-        foreach ($answer in @('', '', '', '', '', '', '', '', '', '')) { $script:answers.Enqueue($answer) }
+        foreach ($answer in @('', '', '', '', '', '', '', '', '', '', '')) { $script:answers.Enqueue($answer) }
         $options = Get-JindaSetupOptions
         $options.InstallEssentialApps | Should Be $true
+        $options.CloseVSCodeForUpdate | Should Be $true
         $options.InstallOptionalApps | Should Be $false
         $options.InstallYodeck | Should Be $false
         $options.InstallXibo | Should Be $false
@@ -81,17 +91,18 @@ Describe 'Choices are collected once before unattended setup' {
         $options.RemoveDiscord | Should Be $false
         $options.LockChromeDownloads | Should Be $true
         $options.CheckWindowsUpdates | Should Be $false
-        $script:prompts.Count | Should Be 10
+        $script:prompts.Count | Should Be 11
         $script:prompts[0] | Should Be 'Install essential apps (TeamViewer, PowerShell 7, VS Code, Everything, Notepad++, Chrome, LastPass and Git Bash)? [Y/n]'
-        $script:prompts[1] | Should Be 'Install optional apps? [y/N]'
-        $script:prompts[2] | Should Be 'Install projection players? [y/N]'
-        $script:prompts[3] | Should Be 'Install ClamAV for on-demand scans? [y/N]'
-        $script:prompts[4] | Should Be 'Enable Remote Desktop (RDP) on the LAN? (N = skip; leave existing settings unchanged) [y/N]'
-        $script:prompts[5] | Should Be 'Enable PowerShell remoting (WinRM) on the LAN? (N = skip; leave existing settings unchanged) [y/N]'
-        $script:prompts[6] | Should Be 'Install OpenSSH for the selected LAN and authorize the salon SSH key for local users? (N = skip) [y/N]'
-        $script:prompts[7] | Should Be 'Uninstall unwanted apps? [y/N]'
-        $script:prompts[8] | Should Be 'Restrict Chrome downloads to the Downloads folder? [Y/n]'
-        $script:prompts[9] | Should Be 'Check for Windows updates? [y/N]'
+        $script:prompts[1] | Should Be 'Stop VS Code if needed for update? [Y/n]'
+        $script:prompts[2] | Should Be 'Install optional apps? [y/N]'
+        $script:prompts[3] | Should Be 'Install projection players? [y/N]'
+        $script:prompts[4] | Should Be 'Install ClamAV for on-demand scans? [y/N]'
+        $script:prompts[5] | Should Be 'Enable Remote Desktop (RDP) on the LAN? (N = skip; leave existing settings unchanged) [y/N]'
+        $script:prompts[6] | Should Be 'Enable PowerShell remoting (WinRM) on the LAN? (N = skip; leave existing settings unchanged) [y/N]'
+        $script:prompts[7] | Should Be 'Install OpenSSH for the selected LAN and authorize the salon SSH key for local users? (N = skip) [y/N]'
+        $script:prompts[8] | Should Be 'Uninstall unwanted apps? [y/N]'
+        $script:prompts[9] | Should Be 'Restrict Chrome downloads to the Downloads folder? [Y/n]'
+        $script:prompts[10] | Should Be 'Check for Windows updates? [y/N]'
         Assert-MockCalled Select-JindaLanAddress -Times 0 -Exactly -Scope It
     }
 
@@ -163,8 +174,10 @@ Describe 'Choices are collected once before unattended setup' {
     }
 
     It 'uses the legacy app choice for both groups unless a group is explicitly set' {
+        Mock Test-JindaDesktopSession { $false }
         $options = Get-JindaSetupOptions -InstallClamAV No -InstallApps Yes -InstallProjectionPlayers No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -LockChromeDownloads No -CheckWindowsUpdates No
         $options.InstallEssentialApps | Should Be $true
+        $options.CloseVSCodeForUpdate | Should Be $false
         $options.InstallOptionalApps | Should Be $true
         $options = Get-JindaSetupOptions -InstallClamAV No -InstallApps No -InstallEssentialApps Yes -InstallProjectionPlayers No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -LockChromeDownloads No -CheckWindowsUpdates No
         $options.InstallEssentialApps | Should Be $true
