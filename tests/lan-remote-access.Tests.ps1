@@ -7,6 +7,7 @@
 # Wijzigingshistorie:
 # 2026-12-09 - Afbakening WinRM voor Nagios op de Oss Reolink-pc - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # 2026-12-09 - Test WinRM voor Nagios op alle dedicated pc's in Oss - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
+# 2026-12-09 - Test het Nagios-bronadres voor WinRM in Heesch - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # Offline tests, compatible with Windows' bundled Pester 3.4.0.
 # Load function definitions only; all Windows reads/writes used below are mocked.
 $setupScript = Join-Path (Split-Path -Parent $PSScriptRoot) 'set-windows-english.ps1'
@@ -79,14 +80,14 @@ Describe 'Preview and target validation without system changes' {
         $plan.PowerShell7.Version | Should Be ([version]'7.6.9')
     }
 
-    It 'scopes RDP and WinRM on the Heesch LAN to its management peer' {
+    It 'allows the Nagios peer only for WinRM on the Heesch LAN' {
         $plan = Get-LanRemoteAccessPlan -EnableRemoteDesktop -EnableWinRM -Address '192.168.52.41'
         ($plan.RemoteAddresses -join ',') | Should Be '192.168.52.0/24,10.6.0.2'
         ($plan.PingRemoteAddresses -join ',') | Should Be '192.168.52.0/24,10.6.0.3'
         Mock Set-NetFirewallRule {}
         Set-LanRemoteAccessRuleScope -Plan $plan
         Assert-MockCalled Set-NetFirewallRule -Times 2 -Exactly -Scope It -ParameterFilter {
-            $Name -like 'WINRM-*' -and ($RemoteAddress -join ',') -eq '192.168.52.0/24,10.6.0.2'
+            $Name -like 'WINRM-*' -and ($RemoteAddress -join ',') -eq '192.168.52.0/24,10.6.0.2,10.6.0.3'
         }
         Assert-MockCalled Set-NetFirewallRule -Times 2 -Exactly -Scope It -ParameterFilter {
             $Name -in 'RemoteDesktop-UserMode-In-TCP', 'RemoteDesktop-UserMode-In-UDP' -and

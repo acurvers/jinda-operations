@@ -9,6 +9,7 @@
 # 2026-11-26 - Loggrootten voor dedicated pc's - Onderzoek PRD1-storingen - codex://threads/01a212db-2b23-7b41-af70-10f760bca0ee
 # 2026-12-09 - WinRM vanaf Nagios op de Oss Reolink-pc - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # 2026-12-09 - Breid WinRM vanaf Nagios uit naar de dedicated pc's in Oss - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
+# 2026-12-09 - Sta de Heesch Nagios-peer toe voor WinRM op dedicated pc's - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 <#
 .SYNOPSIS
 Configure Windows 11: English (US), a US keyboard and optional remote access.
@@ -19,7 +20,8 @@ Requests administrator privileges and selects the latest installed stable PowerS
 Windows configuration runs internally in Windows PowerShell 5.1. Restart afterwards.
 RDP and WinRM are enabled only when their individual switches are specified.
 Selected remote access and IPv4 ping allow the LAN and a WireGuard management address.
-WinRM setup on the Oss ASUS LAN and reception PC also allows the Nagios source 10.6.0.4.
+WinRM setup also allows the site-specific Nagios source, 10.6.0.4 in Oss
+and 10.6.0.3 in Heesch.
 These address restrictions are retained when the script is run again.
 Adds Jinda Operations as a managed bookmark in Chrome and Edge for all Windows users.
 Personal bookmarks are unchanged; Edge excludes profiles signed in with a personal Microsoft account.
@@ -368,6 +370,9 @@ function Get-LanRemoteAccessPlan {
     if ($EnableWinRM -and ($Address.IPAddressToString -like '192.168.50.*' -or
         $Address.IPAddressToString -eq '192.168.0.81')) {
         $winrmRemoteAddresses += '10.6.0.4'
+    }
+    elseif ($EnableWinRM -and $Address.IPAddressToString -like '192.168.52.*') {
+        $winrmRemoteAddresses += '10.6.0.3'
     }
     [pscustomobject]@{
         Computer = $env:COMPUTERNAME

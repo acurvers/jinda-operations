@@ -529,6 +529,8 @@ niet aangepast.
   Basic en onversleutelde berichten blijven uit.
 - De RDP-regels (TCP/UDP) en WinRM-regels staan het LAN-subnet en het WireGuard-adres
   van de beheer-pc toe (`10.6.0.2` op `192.168.52.x` in Heesch, elders `10.6.0.3`).
+  De WinRM-regels laten ook het Nagios-adres van de locatie toe. Dat is
+  `10.6.0.4` op het Oss-LAN en de Oss-balie-pc, en `10.6.0.3` op het Heesch-LAN.
   De regels blijven gebonden aan de gekozen LAN-interface en het lokale
   IPv4-adres, ook nadat Windows remoting opnieuw configureert.
 - Zodra RDP of WinRM wordt gekozen, staat de eigen regel
