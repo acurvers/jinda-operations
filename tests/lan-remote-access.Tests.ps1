@@ -1,3 +1,11 @@
+# Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
+# Datum aanmaak: 2026-11-04
+# Laatste wijziging: 2026-12-09
+# Doel: Offline verifiëren welke adressen de regels voor extern beheer toelaten.
+# AI-chatnaam: Onbekend
+# AI-chatlink: Onbekend
+# Wijzigingshistorie:
+# 2026-12-09 - Afbakening WinRM voor Nagios op de Oss Reolink-pc - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # Offline tests, compatible with Windows' bundled Pester 3.4.0.
 # Load function definitions only; all Windows reads/writes used below are mocked.
 $setupScript = Join-Path (Split-Path -Parent $PSScriptRoot) 'set-windows-english.ps1'
@@ -86,6 +94,32 @@ Describe 'Preview and target validation without system changes' {
         }
     }
 
+    It 'allows Nagios only for WinRM on the Oss Reolink PC' {
+        $originalComputer = $env:COMPUTERNAME
+        try {
+            $env:COMPUTERNAME = 'LENOVO-LAP-REO'
+            $plan = Get-LanRemoteAccessPlan -EnableRemoteDesktop -EnableWinRM -Address '192.168.50.201'
+            $otherAddress = Get-LanRemoteAccessPlan -EnableWinRM -Address '192.168.50.200'
+            $env:COMPUTERNAME = 'OTHER-PC'
+            $otherComputer = Get-LanRemoteAccessPlan -EnableWinRM -Address '192.168.50.201'
+        }
+        finally {
+            $env:COMPUTERNAME = $originalComputer
+        }
+        ($plan.WinRMRemoteAddresses -join ',') | Should Be '192.168.50.0/24,10.6.0.3,10.6.0.4'
+        ($otherAddress.WinRMRemoteAddresses -join ',') | Should Be '192.168.50.0/24,10.6.0.3'
+        ($otherComputer.WinRMRemoteAddresses -join ',') | Should Be '192.168.50.0/24,10.6.0.3'
+        ($plan.PingRemoteAddresses -join ',') | Should Be '192.168.50.0/24,10.6.0.3'
+        Mock Set-NetFirewallRule {}
+        Set-LanRemoteAccessRuleScope -Plan $plan
+        Assert-MockCalled Set-NetFirewallRule -Times 2 -Exactly -Scope It -ParameterFilter {
+            $Name -like 'WINRM-HTTP-In-TCP*' -and $RemoteAddress -contains '10.6.0.4'
+        }
+        Assert-MockCalled Set-NetFirewallRule -Times 0 -Exactly -Scope It -ParameterFilter {
+            $Name -notlike 'WINRM-HTTP-In-TCP*' -and $RemoteAddress -contains '10.6.0.4'
+        }
+    }
+
     It 'requires PowerShell 7 before changing anything when WinRM is selected' {
         Mock Get-JindaPowerShell7RemotingRuntime { throw 'WinRM requires an installed stable 64-bit PowerShell 7' }
         { Get-LanRemoteAccessPlan -EnableWinRM -Address '192.168.50.200' } | Should Throw 'WinRM requires'
@@ -169,6 +203,7 @@ Describe 'Applying the plan with every mutating command mocked' {
         $script:testPlan = [pscustomobject]@{
             Address = '192.168.50.200'; Subnet = '192.168.50.0/24'; InterfaceAlias = 'Ethernet'
             RemoteAddresses = @('192.168.50.0/24', '10.6.0.3')
+            WinRMRemoteAddresses = @('192.168.50.0/24', '10.6.0.3')
             PingRemoteAddresses = @('192.168.50.0/24', '10.6.0.3')
             PingRuleName = 'Jinda-LAN-WireGuard-ICMPv4-In'
             RDPPort = 3390; WinRMPort = 5985; EnableRemoteDesktop = $true; EnableWinRM = $true

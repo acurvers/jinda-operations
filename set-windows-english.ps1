@@ -1,12 +1,13 @@
 #Requires -Version 5.1
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-11-26
+# Laatste wijziging: 2026-12-09
 # Doel: Dedicated Windows-pc configureren, inclusief de omvang van de gebeurtenislogboeken.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
 # 2026-11-26 - Loggrootten voor dedicated pc's - Onderzoek PRD1-storingen - codex://threads/01a212db-2b23-7b41-af70-10f760bca0ee
+# 2026-12-09 - WinRM vanaf Nagios op de Oss Reolink-pc - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 <#
 .SYNOPSIS
 Configure Windows 11: English (US), a US keyboard and optional remote access.
@@ -17,6 +18,7 @@ Requests administrator privileges and selects the latest installed stable PowerS
 Windows configuration runs internally in Windows PowerShell 5.1. Restart afterwards.
 RDP and WinRM are enabled only when their individual switches are specified.
 Selected remote access and IPv4 ping allow the LAN and a WireGuard management address.
+WinRM on LENOVO-LAP-REO at 192.168.50.201 also allows the Nagios source 10.6.0.4.
 These address restrictions are retained when the script is run again.
 Adds Jinda Operations as a managed bookmark in Chrome and Edge for all Windows users.
 Personal bookmarks are unchanged; Edge excludes profiles signed in with a personal Microsoft account.
@@ -359,12 +361,19 @@ function Get-LanRemoteAccessPlan {
 
     $managementAddress = Get-JindaWireGuardManagementAddress -LanAddress $Address.IPAddressToString
     if (-not $managementAddress) { $managementAddress = '10.6.0.3' }
+    $remoteAddresses = @($subnet, $managementAddress)
+    $winrmRemoteAddresses = $remoteAddresses
+    if ($EnableWinRM -and $env:COMPUTERNAME -eq 'LENOVO-LAP-REO' -and
+        $Address.IPAddressToString -eq '192.168.50.201') {
+        $winrmRemoteAddresses += '10.6.0.4'
+    }
     [pscustomobject]@{
         Computer = $env:COMPUTERNAME
         Address = $Address.IPAddressToString
         InterfaceAlias = [string]$lan.InterfaceAlias
         Subnet = $subnet
-        RemoteAddresses = @($subnet, $managementAddress)
+        RemoteAddresses = $remoteAddresses
+        WinRMRemoteAddresses = $winrmRemoteAddresses
         PingRemoteAddresses = @($subnet, '10.6.0.3')
         PingRuleName = $pingRuleName
         NetworkProfile = $category
@@ -384,8 +393,12 @@ function Set-LanRemoteAccessRuleScope {
     foreach ($rule in $Plan.Rules) {
         # Preserve enabled/disabled state here. Only the three required rule types
         # are enabled below; compatibility, HTTPS and shadowing rules stay as found.
+        $remoteAddresses = $Plan.RemoteAddresses
+        if ($rule.Name -like 'WINRM-HTTP-In-TCP*') {
+            $remoteAddresses = $Plan.WinRMRemoteAddresses
+        }
         Set-NetFirewallRule -PolicyStore PersistentStore -Name $rule.Name -Profile Any `
-            -LocalAddress $Plan.Address -RemoteAddress $Plan.RemoteAddresses `
+            -LocalAddress $Plan.Address -RemoteAddress $remoteAddresses `
             -InterfaceAlias $interfacePattern -EdgeTraversalPolicy Block -ErrorAction Stop
     }
 }
@@ -492,7 +505,12 @@ function Invoke-LanRemoteAccessSetup {
         Where-Object { $_.LocalPort -in $ports } |
         Select-Object LocalAddress, LocalPort, State
     Write-Host 'Settings applied. Test connectivity and sign-in from the other PC.'
-    Write-Host ("Allowed source addresses for selected RDP and WinRM: {0}." -f ($Plan.RemoteAddresses -join ', '))
+    if ($Plan.EnableRemoteDesktop) {
+        Write-Host ("Allowed source addresses for RDP: {0}." -f ($Plan.RemoteAddresses -join ', '))
+    }
+    if ($Plan.EnableWinRM) {
+        Write-Host ("Allowed source addresses for WinRM: {0}." -f ($Plan.WinRMRemoteAddresses -join ', '))
+    }
     Write-Host ("Allowed source addresses for IPv4 ping: {0}." -f ($Plan.PingRemoteAddresses -join ', '))
     Write-Host 'This script does not configure WinRM client authentication (such as TrustedHosts/HTTPS).'
     if ($Plan.EnableWinRM) {
@@ -907,7 +925,7 @@ function Invoke-JindaConfiguration {
     if ($remotePlan) {
         Write-Host ''
         Write-Host 'Configuring the selected LAN access options...'
-        $remotePlan | Select-Object Address, RemoteAddresses, PingRemoteAddresses, InterfaceAlias, EnableRemoteDesktop, EnableWinRM | Format-List | Out-Host
+        $remotePlan | Select-Object Address, RemoteAddresses, WinRMRemoteAddresses, PingRemoteAddresses, InterfaceAlias, EnableRemoteDesktop, EnableWinRM | Format-List | Out-Host
         Invoke-LanRemoteAccessSetup -Plan $remotePlan | Out-Host
     }
     $restartNeeded = $RemoveBundledApps -and (Uninstall-JindaBundledApps)
