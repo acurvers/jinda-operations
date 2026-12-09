@@ -1,3 +1,11 @@
+# Auteur: Codex (AI)
+# Datum aanmaak: 2026-11-04
+# Laatste wijziging: 2026-12-09
+# Doel: Testen welke PowerShell-runtime WinRM gebruikt en hoe het endpoint wordt geconfigureerd.
+# AI-chatnaam: Onbekend
+# AI-chatlink: Onbekend
+# Wijzigingshistorie:
+# 2026-12-09 - Test dat WinRM PowerShell via MSIX overslaat - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'set-windows-english.ps1')
 
 function Invoke-JindaFakeRemotingRuntime {
@@ -6,10 +14,12 @@ function Invoke-JindaFakeRemotingRuntime {
 }
 
 Describe 'Selecting the installed PowerShell 7 remoting runtime' {
-    It 'chooses the newest version 7 from the existing stable native runtime discovery' {
+    It 'chooses the newest service-accessible version 7 and skips MSIX and its alias' {
         Mock Get-JindaPowerShellCandidates {
             [pscustomobject]@{ Path = 'C:\PowerShell\7.4\pwsh.exe'; Version = [version]'7.4.1' }
             [pscustomobject]@{ Path = 'C:\PowerShell\8\pwsh.exe'; Version = [version]'8.0.0' }
+            [pscustomobject]@{ Path = 'C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.1.0_x64__8wekyb3d8bbwe\pwsh.exe'; Version = [version]'7.7.1' }
+            [pscustomobject]@{ Path = 'C:\Users\setup\AppData\Local\Microsoft\WindowsApps\pwsh.exe'; Version = [version]'7.7.1' }
             [pscustomobject]@{ Path = 'C:\PowerShell\7\pwsh.exe'; Version = [version]'7.6.9' }
         }
         (Get-JindaPowerShell7RemotingRuntime).Path | Should Be 'C:\PowerShell\7\pwsh.exe'
@@ -17,7 +27,7 @@ Describe 'Selecting the installed PowerShell 7 remoting runtime' {
 
     It 'reports a missing version 7 without silently choosing Windows PowerShell' {
         Mock Get-JindaPowerShellCandidates {}
-        { Get-JindaPowerShell7RemotingRuntime } | Should Throw 'Choose app installation first'
+        { Get-JindaPowerShell7RemotingRuntime } | Should Throw 'WinRM requires a system-wide stable 64-bit PowerShell 7'
     }
 }
 

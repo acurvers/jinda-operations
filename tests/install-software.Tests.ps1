@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-09 - Test de PowerShell MSIX-installatie voor het uitvoerende account - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # 2026-12-09 - Test het sluiten en overslaan van VS Code bij een update - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'install-software.ps1')
 
@@ -352,7 +353,7 @@ Describe 'All requested Jinda applications' {
         $script:wingetCalls.Count | Should Be 0
     }
 
-    It 'installs TeamViewer first, then the stable PowerShell machine MSI, and allows app upgrades' {
+    It 'installs TeamViewer first, then stable PowerShell MSIX for the current account, and allows app upgrades' {
         $result = Install-JindaSoftware
         $result | Should Be $false
         $script:wingetCalls.Count | Should Be 20
@@ -361,7 +362,7 @@ Describe 'All requested Jinda applications' {
         ($script:wingetCalls[1] -contains 'Microsoft.PowerShell') | Should Be $true
         ($script:wingetCalls[1] -contains 'Microsoft.PowerShell.Preview') | Should Be $false
         ($script:wingetCalls[1] -contains '--version') | Should Be $false
-        ($script:wingetCalls[1] -contains 'wix') | Should Be $true
+        ($script:wingetCalls[1] -join ' ') | Should Match '--installer-type msix --scope user$'
         ($script:wingetCalls[2] -contains 'Google.Chrome') | Should Be $true
         foreach ($call in $script:wingetCalls) {
             ($call -contains '--silent') | Should Be $true
@@ -545,7 +546,7 @@ Describe 'All requested Jinda applications' {
             }
             if ($id -in @('XPFFZHVGQWWLHB', '9NT1R1C2HH7J', 'OpenAI.ChatGPT', '9NKSQGP7F2NH', 'Reolink.Reolink', 'LastPass.LastPass')) {
                 ($call -contains '--scope') | Should Be $false
-            } elseif ($id -eq 'OpenWhisperSystems.Signal') {
+            } elseif ($id -in @('Microsoft.PowerShell', 'OpenWhisperSystems.Signal')) {
                 $call[[array]::IndexOf($call, '--scope') + 1] | Should Be 'user'
             } else {
                 $call[[array]::IndexOf($call, '--scope') + 1] | Should Be 'machine'

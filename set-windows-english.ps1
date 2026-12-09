@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-09 - Codex (AI): Kies een systeeminstallatie van PowerShell voor WinRM - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # 2026-11-26 - Loggrootten voor dedicated pc's - Onderzoek PRD1-storingen - codex://threads/01a212db-2b23-7b41-af70-10f760bca0ee
 # 2026-12-09 - WinRM vanaf Nagios op de Oss Reolink-pc - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # 2026-12-09 - Breid WinRM vanaf Nagios uit naar de dedicated pc's in Oss - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
@@ -230,10 +231,13 @@ function Assert-LanRemoteAccessAdministrator {
 }
 
 function Get-JindaPowerShell7RemotingRuntime {
-    $runtime = Get-JindaPowerShellCandidates | Where-Object { $_.Version.Major -eq 7 } |
+    # MSIX and its execution alias are account-specific. The WinRM service needs a system-accessible runtime.
+    $runtime = Get-JindaPowerShellCandidates | Where-Object {
+        $_.Version.Major -eq 7 -and $_.Path -notmatch '[\\/]WindowsApps[\\/]'
+    } |
         Sort-Object Version -Descending | Select-Object -First 1
     if (-not $runtime) {
-        throw 'WinRM requires an installed stable 64-bit PowerShell 7. Choose app installation first, then enable WinRM again.'
+        throw 'WinRM requires a system-wide stable 64-bit PowerShell 7. Install it, then enable WinRM again.'
     }
     return $runtime
 }

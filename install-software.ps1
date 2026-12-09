@@ -4,6 +4,7 @@
 # Laatste wijziging: 2026-12-09
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-09 - Codex (AI): Installeer stabiele PowerShell via WinGet als MSIX - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # 2026-11-26 - Codex (AI): PowerShell via OpenSSH - Onderzoek WiFi- en routerproblemen - codex://threads/01a1b634-cd12-7cb3-b767-b3fee1874916
 # 2026-11-26 - Codex (AI): Startcontrole vanuit de volledige PowerShell-installatie - Onderzoek WiFi- en routerproblemen - codex://threads/01a1b634-cd12-7cb3-b767-b3fee1874916
 # 2026-12-09 - Codex (AI): Sluit VS Code op verzoek voor een beschikbare update - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
@@ -594,7 +595,7 @@ function Enable-JindaSshPowerShell {
     $root = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
     $pwsh = Join-Path $root 'PowerShell\7\pwsh.exe'
     if (-not (Test-Path -LiteralPath $pwsh -PathType Leaf)) {
-        Write-Warning 'PowerShell 7 is missing. Install it and repeat OpenSSH setup for PowerShell remoting.'
+        Write-Warning 'The system-wide PowerShell 7 installation required for the SSH subsystem is missing. Install it and repeat OpenSSH setup for PowerShell remoting.'
         return
     }
     $dir = Join-Path $env:ProgramData 'ssh'
@@ -746,7 +747,7 @@ function Get-JindaSoftwarePackages {
     # Ordinary apps without the Essential flag belong to the optional group.
     return @(
         @{ Id = 'TeamViewer.TeamViewer'; Name = 'TeamViewer'; Source = 'winget'; Scope = 'machine'; Extra = @('--installer-type', 'nullsoft'); Essential = $true }
-        @{ Id = 'Microsoft.PowerShell'; Name = 'PowerShell 7'; Source = 'winget'; Scope = 'machine'; Extra = @('--installer-type', 'wix'); Essential = $true }
+        @{ Id = 'Microsoft.PowerShell'; Name = 'PowerShell 7'; Source = 'winget'; Scope = 'user'; Extra = @('--installer-type', 'msix'); Essential = $true }
         @{ Id = 'Google.Chrome'; Name = 'Google Chrome'; Source = 'winget'; Scope = 'machine'; Extra = @(); Essential = $true }
         @{ Id = 'Windows.OpenSSH'; Name = 'OpenSSH client and server'; Source = 'windows-capability' }
         @{ Id = 'Microsoft.VisualStudioCode'; Name = 'Visual Studio Code'; Source = 'winget'; Scope = 'machine'; Extra = @(); Essential = $true }

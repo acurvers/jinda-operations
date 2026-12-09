@@ -291,7 +291,7 @@ optionele keuze. `skip-apps.conf` geldt voor alle groepen.
 | App | Pakket / bron | Installatiebereik |
 | --- | --- | --- |
 | TeamViewer | TeamViewer.TeamViewer / winget, volledige nullsoft-client | Alle gebruikers |
-| PowerShell 7 | Microsoft.PowerShell / winget, stabiele MSI (wix) | Alle gebruikers |
+| PowerShell 7 | Microsoft.PowerShell / winget, stabiele MSIX | Uitvoerende gebruiker |
 | Chrome | Google.Chrome / winget | Alle gebruikers |
 | OpenSSH client en server (eigen y/n-keuze; standaard Nee) | Windows optional features / `Windows.OpenSSH` in skip-apps.conf | Alle gebruikers; SSH-service en LAN-firewallregel |
 | VS Code | Microsoft.VisualStudioCode / winget | Alle gebruikers |
@@ -348,7 +348,7 @@ van de adapter blijft zoals Windows het heeft ingesteld.
 
 Gebruik een bestaand Windows-account met wachtwoord (geen Windows Hello-pincode)
 of een SSH-sleutel. De OpenSSH-regel in Windows Defender Firewall op de gekozen pc betreft TCP 22.
-Als PowerShell 7 aanwezig is, registreert setup het subsysteem `powershell` in
+Als de systeeminstallatie van PowerShell 7 aanwezig is, registreert setup het subsysteem `powershell` in
 `sshd_config` voor `Invoke-Command -HostName` met de SSH-sleutel. Setup valideert
 de gewijzigde configuratie en herstart daarna de SSH-service. Een bestaande
 afwijkende luisterpoort blijft behouden.
@@ -555,10 +555,12 @@ niet aangepast.
   de uiteindelijke toegang beinvloeden.
 
 Bij WinRM = Y gebruikt de configuratie de nieuwste geinstalleerde stabiele,
-native 64-bits PowerShell 7 om het endpoint `PowerShell.7` in te richten.
+systeemwijd geïnstalleerde 64-bits PowerShell 7 om het endpoint `PowerShell.7` in te richten.
 Een ouder endpoint wordt bijgewerkt met behoud van zijn toegangsrechten.
-Met essentiële apps = Y kan setup PowerShell 7 vooraf installeren of bijwerken.
-Bij essentiële apps = N gebruikt setup de nieuwste al aanwezige versie. Ontbreekt
+Met essentiële apps = Y installeert of actualiseert setup PowerShell 7 via MSIX voor
+het uitvoerende account. Voor inkomende PowerShell-sessies via OpenSSH of WinRM is
+een aparte systeeminstallatie nodig, zoals PowerShell 7.6 LTS via MSI.
+Voor WinRM gebruikt setup de nieuwste al aanwezige systeeminstallatie. Ontbreekt
 PowerShell 7, dan stopt de WinRM-configuratie vooraf met een duidelijke melding.
 WinRM = N slaat de inrichting van dit endpoint over. De inrichting kan de
 WinRM-service herstarten.
