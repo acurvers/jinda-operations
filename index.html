@@ -29,7 +29,7 @@
   <main>
     <h1>Jinda Operations</h1>
     <p>Richt Windows 11 Pro in met <strong>Engels (VS) en US-International</strong>. Kies welke apps je wilt installeren en welke toegang op afstand je wilt inschakelen.</p>
-    <p>Plak deze ene regel in PowerShell en accepteer de Windows-vraag om administratorrechten. Setup vraagt eerst naar <strong>essentiële apps [Y/n]</strong> en daarna naar <strong>optionele apps [y/N]</strong>. Vervolgens kies je voor Remote Desktop, WinRM, OpenSSH en het verwijderen van LinkedIn en Microsoft Solitaire Collection. Enter kiest bij die vier vragen <strong>No</strong>. Kies zo nodig het LAN.</p>
+    <p>Plak deze ene regel in PowerShell en accepteer de Windows-vraag om administratorrechten. Setup vraagt eerst naar <strong>essentiële apps [Y/n]</strong> en daarna naar <strong>optionele apps [y/N]</strong> en <strong>PowerShell 7 [y/N]</strong>. Vervolgens kies je voor Remote Desktop, WinRM, OpenSSH en het verwijderen van LinkedIn en Microsoft Solitaire Collection. Enter kiest bij die vier vragen <strong>No</strong>. Kies zo nodig het LAN.</p>
     <p>Als Discord is geïnstalleerd, vraagt setup ook <strong>Uninstall Discord? [y/N]</strong>. Kies <strong>Y</strong> om Discord te verwijderen.</p>
     <p>Kies <strong>Install projection players? [y/N]</strong> voor aparte keuzes voor Yodeck en Xibo. Open Xibo na installatie zelf via Start.</p>
     <p>Bij <strong>Restrict Chrome downloads to the Downloads folder? [Y/n]</strong> stelt Enter de map Downloads van elke Windows-gebruiker verplicht in voor Chrome.</p>
@@ -62,7 +62,6 @@
     <h3>Essentiële apps</h3>
     <ul class="app-list">
       <li><img src="assets/icons/teamviewer.webp" alt="" width="28" height="28"><span>TeamViewer <small>(als eerste)</small></span></li>
-      <li><img src="assets/icons/powershell.png" alt="" width="28" height="28"><span>PowerShell 7 <small>(nieuwste stabiele versie)</small></span></li>
       <li><img src="assets/icons/vscode.png" alt="" width="28" height="28"><span>Visual Studio Code <small>(met PowerShell-extensie)</small></span></li>
       <li><img src="assets/icons/everything.ico" alt="" width="28" height="28"><span>Everything <small>(bestanden zoeken)</small></span></li>
       <li><img src="assets/icons/notepadplusplus.ico" alt="" width="28" height="28"><span>Notepad++</span></li>
@@ -86,12 +85,16 @@
       <li><img src="assets/icons/adobe-reader.ico" alt="" width="28" height="28"><span>Adobe Acrobat Reader</span></li>
       <li><img src="assets/icons/whatsapp.webp" alt="" width="28" height="28"><span>WhatsApp</span></li>
     </ul>
+    <h3>Afzonderlijke installatiekeuzes</h3>
+    <ul class="app-list">
+      <li><img src="assets/icons/powershell.png" alt="" width="28" height="28"><span>PowerShell 7 <small>(nieuwste stabiele versie, standaard overslaan)</small></span></li>
+    </ul>
     <h3>Projectieplayers</h3>
     <ul class="app-list">
       <li><img src="assets/icons/yodeck.webp" alt="" width="28" height="28"><span>Yodeck Player</span></li>
       <li><span style="margin-left: 40px">Xibo Player</span></li>
     </ul>
-    <p>OpenSSH heeft een eigen keuze. Met Yes stelt het script SSH in op het gekozen LAN en voegt het de publieke salonsleutel toe voor ingeschakelde lokale Windows-gebruikers.</p>
+    <p>OpenSSH heeft een eigen keuze. Met Yes stelt het script SSH in op het gekozen LAN. Op de salon-pc’s staat de OpenSSH-regel in Windows Defender Firewall ook het WireGuard-subnet <code>10.6.0.0/24</code> toe. Setup voegt de publieke salonsleutel toe voor ingeschakelde lokale Windows-gebruikers.</p>
     <p>ClamAV heeft een eigen keuze (standaard Nee). De setup werkt de virusdefinities eenmalig bij. Scans en latere updates start je zelf. Windows Defender blijft actief.</p>
     <p>Tailscale op een andere pc/server? Installeer eerst de client en gebruik daarna <a href="tailscale.html">het losse Tailscale-configuratiescript</a>: DNS en subnetroutes uit, geen exit node, aanmelden via de browser.</p>
   </main>

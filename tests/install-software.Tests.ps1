@@ -1,10 +1,11 @@
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-09
+# Laatste wijziging: 2026-12-15
 # Doel: De software-installatie en de WinGet-aanroepen offline testen.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-15 - Test de afzonderlijke PowerShell 7-installatie en MSIX-selectie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-09 - Test de PowerShell MSIX-installatie voor het uitvoerende account - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # 2026-12-09 - Test het sluiten en overslaan van VS Code bij een update - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'install-software.ps1')
@@ -191,7 +192,7 @@ Describe 'All requested Jinda applications' {
     }
 
     It 'refreshes the source, accepts an already-current index and upgrades WinGet before the apps' {
-        Install-JindaSoftware | Should Be $false
+        Install-JindaSoftware -InstallPowerShell7 | Should Be $false
         $script:wingetSequence[0] | Should Be 'source'
         $script:wingetSequence[1] | Should Be 'upgrade'
         $script:wingetSequence[2] | Should Be 'install'
@@ -218,7 +219,7 @@ Describe 'All requested Jinda applications' {
             $script:indexReadAfterUpdate = $script:wingetSequence[-1] -eq 'source'
             [pscustomobject]@{ PackageFamilyName = 'Microsoft.Winget.Source_8wekyb3d8bbwe'; Version = [version]'2026.1111.1532.1' }
         } -ParameterFilter { $Name -eq 'Microsoft.Winget.Source' }
-        Install-JindaSoftware | Should Be $false
+        Install-JindaSoftware -InstallPowerShell7 | Should Be $false
         $script:indexReadAfterUpdate | Should Be $true
         $script:wingetCalls.Count | Should Be 20
     }
@@ -243,7 +244,7 @@ Describe 'All requested Jinda applications' {
             $script:wingetSequence.Add('register source')
             $script:localIndexVersion = '2026.1111.1420.27'
         }
-        Install-JindaSoftware | Should Be $false
+        Install-JindaSoftware -InstallPowerShell7 | Should Be $false
         ($script:wingetSequence[0..3] -join ',') | Should Be 'source,register source,upgrade,install'
         Assert-MockCalled Get-AppxPackage -Times 2 -Exactly -Scope It -ParameterFilter { $Name -eq 'Microsoft.Winget.Source' }
         Assert-MockCalled Remove-Item -Times 1 -Exactly -Scope It -ParameterFilter { $LiteralPath -like '*jinda-winget-source-*.msix' }
@@ -257,7 +258,7 @@ Describe 'All requested Jinda applications' {
             $Uri -eq 'https://cdn.winget.microsoft.com/cache/source2.msix' -and $OutFile -like '*jinda-winget-source-*.msix'
         }
         Mock Add-AppxPackage { $script:localIndexVersion = '2026.1111.1420.27' }
-        Install-JindaSoftware | Should Be $false
+        Install-JindaSoftware -InstallPowerShell7 | Should Be $false
         Assert-MockCalled Add-AppxPackage -Times 1 -Exactly -Scope It -ParameterFilter { $Path -like '*jinda-winget-source-*.msix' }
         Assert-MockCalled Get-AppxPackage -Times 2 -Exactly -Scope It -ParameterFilter { $Name -eq 'Microsoft.Winget.Source' }
         Assert-MockCalled Remove-Item -Times 1 -Exactly -Scope It -ParameterFilter { $LiteralPath -like '*jinda-winget-source-*.msix' }
@@ -311,7 +312,7 @@ Describe 'All requested Jinda applications' {
 
     It 'continues when WinGet itself has no newer version' {
         $script:wingetUpgradeExitCode = -1978335189
-        Install-JindaSoftware | Should Be $false
+        Install-JindaSoftware -InstallPowerShell7 | Should Be $false
         $script:wingetCalls.Count | Should Be 20
     }
 
@@ -325,7 +326,7 @@ Describe 'All requested Jinda applications' {
 
     It 'preserves a WinGet update restart requirement while installing the apps' {
         $script:wingetUpgradeExitCode = 3010
-        Install-JindaSoftware | Should Be $true
+        Install-JindaSoftware -InstallPowerShell7 | Should Be $true
         $script:wingetCalls.Count | Should Be 20
     }
 
@@ -337,7 +338,7 @@ Describe 'All requested Jinda applications' {
             $path = if ($script:wingetResolutions -eq 1) { 'Invoke-JindaFakeWinget' } else { 'Invoke-JindaUpdatedFakeWinget' }
             [pscustomobject]@{ Source = $path }
         } -ParameterFilter { $Name -eq 'winget.exe' }
-        Install-JindaSoftware | Should Be $false
+        Install-JindaSoftware -InstallPowerShell7 | Should Be $false
         $script:updatedWingetUsed | Should Be $true
         $script:wingetResolutions | Should Be 2
         $script:wingetCalls.Count | Should Be 20
@@ -354,7 +355,7 @@ Describe 'All requested Jinda applications' {
     }
 
     It 'installs TeamViewer first, then stable PowerShell MSIX for the current account, and allows app upgrades' {
-        $result = Install-JindaSoftware
+        $result = Install-JindaSoftware -InstallPowerShell7
         $result | Should Be $false
         $script:wingetCalls.Count | Should Be 20
         ($script:wingetCalls[0] -contains 'TeamViewer.TeamViewer') | Should Be $true
@@ -372,7 +373,7 @@ Describe 'All requested Jinda applications' {
 
     It 'accepts already-installed and no-update-needed exit codes' {
         $script:wingetExitCodes = @(-1978335189, -1978335135, -1978335189) + (@(0) * 17)
-        (Install-JindaSoftware) | Should Be $false
+        (Install-JindaSoftware -InstallPowerShell7) | Should Be $false
         $script:wingetCalls.Count | Should Be 20
     }
 
@@ -381,7 +382,7 @@ Describe 'All requested Jinda applications' {
         Mock Install-JindaVSCodePowerShellExtension {
             $script:extensionInstallPosition = $script:wingetCalls.Count
         }
-        Install-JindaSoftware | Should Be $false
+        Install-JindaSoftware -InstallPowerShell7 | Should Be $false
         $script:extensionInstallPosition | Should Be 4
         Assert-MockCalled Install-JindaVSCodePowerShellExtension -Times 1 -Exactly -Scope It
         $script:wingetCalls.Count | Should Be 20
@@ -389,7 +390,7 @@ Describe 'All requested Jinda applications' {
 
     It 'stops the run if the PowerShell extension fails' {
         Mock Install-JindaVSCodePowerShellExtension { throw 'VS Code: PowerShell extension installation failed' }
-        { Install-JindaSoftware } | Should Throw 'PowerShell extension installation failed'
+        { Install-JindaSoftware -InstallPowerShell7 } | Should Throw 'PowerShell extension installation failed'
         $script:wingetCalls.Count | Should Be 4
         Assert-MockCalled Install-JindaYodeck -Times 0 -Exactly -Scope It
     }
@@ -400,14 +401,14 @@ Describe 'All requested Jinda applications' {
 
     It 'continues installing the remaining packages when the first requests a reboot' {
         $script:wingetExitCodes = @(3010) + (@(0) * 19)
-        (Install-JindaSoftware) | Should Be $true
+        (Install-JindaSoftware -InstallPowerShell7) | Should Be $true
         $script:wingetCalls.Count | Should Be 20
     }
 
     It 'warns about the reported Chrome source error and still attempts every remaining app' {
         $script:wingetExitCodes[2] = -1978335217
         $warnings = @()
-        Install-JindaSoftware -InstallYodeck -WarningVariable warnings | Should Be $false
+        Install-JindaSoftware -InstallPowerShell7 -InstallYodeck -WarningVariable warnings | Should Be $false
         $script:wingetCalls.Count | Should Be 20
         ($script:wingetCalls[2] -contains 'Google.Chrome') | Should Be $true
         ($warnings -join ' ') | Should Match 'Google Chrome.*0x8A15000F.*continue'
@@ -416,7 +417,7 @@ Describe 'All requested Jinda applications' {
 
     It 'also continues after a Chrome process exception' {
         $script:throwChrome = $true
-        Install-JindaSoftware -InstallYodeck | Should Be $false
+        Install-JindaSoftware -InstallPowerShell7 -InstallYodeck | Should Be $false
         $script:wingetCalls.Count | Should Be 20
         Assert-MockCalled Install-JindaYodeck -Times 1 -Exactly -Scope It
     }
@@ -424,7 +425,7 @@ Describe 'All requested Jinda applications' {
     It 'stops on the same source error in VS Code after allowing the Chrome error' {
         $script:wingetExitCodes[2] = -1978335217
         $script:wingetExitCodes[3] = -1978335217
-        { Install-JindaSoftware } | Should Throw 'Visual Studio Code: WinGet failed'
+        { Install-JindaSoftware -InstallPowerShell7 } | Should Throw 'Visual Studio Code: WinGet failed'
         $script:wingetCalls.Count | Should Be 4
         Assert-MockCalled Install-JindaYodeck -Times 0 -Exactly -Scope It
     }
@@ -434,7 +435,7 @@ Describe 'All requested Jinda applications' {
             $script:wingetCalls = New-Object 'System.Collections.Generic.List[object]'
             $script:wingetExitCodes = @(0) * 20
             $script:wingetExitCodes[$failedIndex] = 1
-            { Install-JindaSoftware } | Should Throw 'WinGet failed'
+            { Install-JindaSoftware -InstallPowerShell7 } | Should Throw 'WinGet failed'
             $script:wingetCalls.Count | Should Be ($failedIndex + 1)
         }
         Assert-MockCalled Install-JindaYodeck -Times 0 -Exactly -Scope It
@@ -443,13 +444,13 @@ Describe 'All requested Jinda applications' {
     It 'preserves a later restart requirement after the Chrome error' {
         $script:wingetExitCodes[2] = 1
         $script:wingetExitCodes[3] = 3010
-        Install-JindaSoftware | Should Be $true
+        Install-JindaSoftware -InstallPowerShell7 | Should Be $true
         $script:wingetCalls.Count | Should Be 20
     }
 
     It 'reports a PowerShell installation failure before attempting Chrome' {
         $script:wingetExitCodes[1] = 1
-        { Install-JindaSoftware } | Should Throw 'PowerShell 7: WinGet failed'
+        { Install-JindaSoftware -InstallPowerShell7 } | Should Throw 'PowerShell 7: WinGet failed'
         $script:wingetCalls.Count | Should Be 2
     }
 
@@ -469,7 +470,7 @@ Describe 'All requested Jinda applications' {
 
     It 'skips configured apps and their related extension or direct-install steps' {
         Mock Get-JindaSkippedApps { @('Google.Chrome', 'TeamViewer.TeamViewer', 'Microsoft.VisualStudioCode', 'LastPass.LastPass', 'Yodeck.Player', 'Xibo.Player', '9NKSQGP7F2NH') }
-        Install-JindaSoftware -InstallYodeck -InstallXibo | Should Be $false
+        Install-JindaSoftware -InstallPowerShell7 -InstallYodeck -InstallXibo | Should Be $false
         $ids = @($script:wingetCalls | ForEach-Object { $_[2] })
         $ids.Count | Should Be 15
         foreach ($id in @('Google.Chrome', 'TeamViewer.TeamViewer', 'Microsoft.VisualStudioCode', 'LastPass.LastPass', '9NKSQGP7F2NH')) {
@@ -483,15 +484,21 @@ Describe 'All requested Jinda applications' {
 
     It 'installs TeamViewer first in the essential group and still installs the VS Code extension' {
         Install-JindaSoftware -AppGroup Essential | Should Be $false
-        ($script:appOrder -join ',') | Should Be 'TeamViewer.TeamViewer,Microsoft.PowerShell,Google.Chrome,Microsoft.VisualStudioCode,Notepad++.Notepad++,LastPass.LastPass,Git.Git,voidtools.Everything'
+        ($script:appOrder -join ',') | Should Be 'TeamViewer.TeamViewer,Google.Chrome,Microsoft.VisualStudioCode,Notepad++.Notepad++,LastPass.LastPass,Git.Git,voidtools.Everything'
         Assert-MockCalled Install-JindaVSCodePowerShellExtension -Times 1 -Exactly -Scope It
         Assert-MockCalled Install-JindaOpenSSH -Times 0 -Exactly -Scope It
+    }
+
+    It 'installs only PowerShell 7 when explicitly selected with both app groups skipped' {
+        Install-JindaSoftware -SkipApps -InstallPowerShell7 | Should Be $false
+        ($script:appOrder -join ',') | Should Be 'Microsoft.PowerShell'
+        ($script:wingetCalls[0] -join ' ') | Should Match '--installer-type msix --scope user$'
     }
 
     It 'keeps the local skip list effective when only essential apps are selected' {
         Mock Get-JindaSkippedApps { @('TeamViewer.TeamViewer', 'LastPass.LastPass') }
         Install-JindaSoftware -AppGroup Essential | Should Be $false
-        ($script:appOrder -join ',') | Should Be 'Microsoft.PowerShell,Google.Chrome,Microsoft.VisualStudioCode,Notepad++.Notepad++,Git.Git,voidtools.Everything'
+        ($script:appOrder -join ',') | Should Be 'Google.Chrome,Microsoft.VisualStudioCode,Notepad++.Notepad++,Git.Git,voidtools.Everything'
     }
 
     It 'installs the optional apps and handles the independent SSH choice' {
@@ -521,7 +528,7 @@ Describe 'All requested Jinda applications' {
     }
 
     It 'includes all twenty active WinGet packages once, excluding Discord and Teams, and Yodeck once in the same run' {
-        Install-JindaSoftware -InstallYodeck | Should Be $false
+        Install-JindaSoftware -InstallPowerShell7 -InstallYodeck | Should Be $false
         $ids = @($script:wingetCalls | ForEach-Object { $_[2] })
         $expected = @('TeamViewer.TeamViewer','Microsoft.PowerShell','Google.Chrome','Microsoft.VisualStudioCode',
             'XPFFZHVGQWWLHB','Notepad++.Notepad++','Reolink.Reolink','dotPDN.PaintDotNet',
@@ -536,7 +543,7 @@ Describe 'All requested Jinda applications' {
     }
 
     It 'uses Store IDs and never forces unsupported scopes' {
-        Install-JindaSoftware | Out-Null
+        Install-JindaSoftware -InstallPowerShell7 | Out-Null
         foreach ($call in $script:wingetCalls) {
             $id = $call[2]
             if ($id -in @('XPFFZHVGQWWLHB', '9NT1R1C2HH7J', '9NKSQGP7F2NH')) {
@@ -564,7 +571,7 @@ Describe 'All requested Jinda applications' {
     }
 
     It 'installs WhatsApp last, after both explicitly selected players' {
-        Install-JindaSoftware -InstallYodeck -InstallXibo | Should Be $false
+        Install-JindaSoftware -InstallPowerShell7 -InstallYodeck -InstallXibo | Should Be $false
         ($script:appOrder | Select-Object -Last 3) -join ',' | Should Be 'Yodeck,Xibo,9NKSQGP7F2NH'
         $script:appOrder.Count | Should Be 22
     }
@@ -572,7 +579,7 @@ Describe 'All requested Jinda applications' {
     It 'skips Store apps with sign-in errors and continues with other apps' {
         $script:wingetExitCodes[14] = -2147023584
         $script:wingetExitCodes[19] = -1978335114
-        Install-JindaSoftware -InstallYodeck -WarningVariable warnings | Should Be $false
+        Install-JindaSoftware -InstallPowerShell7 -InstallYodeck -WarningVariable warnings | Should Be $false
         ($warnings -join ' ') | Should Match 'ChatGPT Classic:.*0x80070520'
         ($warnings -join ' ') | Should Match 'WhatsApp:.*0x8A150076'
         ($warnings -join ' ') | Should Match 'Apps skipped because a sign-in session was unavailable: ChatGPT Classic, WhatsApp\.'
@@ -582,13 +589,13 @@ Describe 'All requested Jinda applications' {
 
     It 'keeps a sign-in error fatal for an app outside the Store source' {
         $script:wingetExitCodes[15] = -2147023584
-        { Install-JindaSoftware } | Should Throw 'WinGet failed (exit code -2147023584 / 0x80070520)'
+        { Install-JindaSoftware -InstallPowerShell7 } | Should Throw 'WinGet failed (exit code -2147023584 / 0x80070520)'
         $script:wingetCalls.Count | Should Be 16
     }
 
     It 'skips Codex desktop in session zero and still attempts the other apps' {
         $script:windowsSessionId = 0
-        Install-JindaSoftware -WarningVariable warnings | Should Be $false
+        Install-JindaSoftware -InstallPowerShell7 -WarningVariable warnings | Should Be $false
         ($warnings -join ' ') | Should Match 'Codex desktop.*installation requires an interactive Windows session'
         ($script:appOrder -contains 'OpenAI.ChatGPT') | Should Be $false
         $script:wingetCalls.Count | Should Be 19
@@ -597,13 +604,13 @@ Describe 'All requested Jinda applications' {
 
     It 'keeps the MSIX deployment error fatal in an interactive session' {
         $script:wingetExitCodes[15] = -2147009255
-        { Install-JindaSoftware } | Should Throw 'WinGet failed (exit code -2147009255 / 0x80073D19)'
+        { Install-JindaSoftware -InstallPowerShell7 } | Should Throw 'WinGet failed (exit code -2147009255 / 0x80073D19)'
         $script:wingetCalls.Count | Should Be 16
     }
 
     It 'preserves a fatal WhatsApp error after every other app has been attempted' {
         $script:wingetExitCodes[19] = -1978335217
-        { Install-JindaSoftware -InstallYodeck } | Should Throw 'WhatsApp: WinGet failed'
+        { Install-JindaSoftware -InstallPowerShell7 -InstallYodeck } | Should Throw 'WhatsApp: WinGet failed'
         $script:wingetCalls.Count | Should Be 20
         ($script:appOrder | Select-Object -Last 10) -join ',' | Should Be 'VideoLAN.VLC,voidtools.Everything,ScooterSoftware.BeyondCompare.5,9NT1R1C2HH7J,OpenAI.ChatGPT,OpenWhisperSystems.Signal,OBSProject.OBSStudio,Adobe.Acrobat.Reader.64-bit,Yodeck,9NKSQGP7F2NH'
         Assert-MockCalled Install-JindaYodeck -Times 1 -Exactly -Scope It
@@ -623,20 +630,20 @@ Describe 'All requested Jinda applications' {
 
     It 'propagates an OpenSSH restart requirement' {
         Mock Install-JindaOpenSSH { $true }
-        Install-JindaSoftware -EnableOpenSSH | Should Be $true
+        Install-JindaSoftware -InstallPowerShell7 -EnableOpenSSH | Should Be $true
         $script:wingetCalls.Count | Should Be 20
     }
 
     It 'stops on an OpenSSH installation failure before the next app' {
         Mock Install-JindaOpenSSH { throw 'OpenSSH installation failed' }
-        { Install-JindaSoftware -EnableOpenSSH } | Should Throw 'OpenSSH installation failed'
+        { Install-JindaSoftware -InstallPowerShell7 -EnableOpenSSH } | Should Throw 'OpenSSH installation failed'
         $script:wingetCalls.Count | Should Be 3
     }
 
     It 'leaves OpenSSH untouched unless explicitly enabled' {
         Install-JindaSoftware | Should Be $false
         Assert-MockCalled Install-JindaOpenSSH -Times 0 -Exactly -Scope It
-        $script:wingetCalls.Count | Should Be 20
+        $script:wingetCalls.Count | Should Be 19
     }
 
     It 'installs only OpenSSH without requiring, updating or repairing WinGet when apps are skipped' {
@@ -663,7 +670,7 @@ Describe 'All requested Jinda applications' {
 
     It 'reports a Yodeck failure before attempting WhatsApp' {
         Mock Install-JindaYodeck { throw 'Yodeck: installation failed' }
-        { Install-JindaSoftware -InstallYodeck } | Should Throw 'Yodeck: installation failed'
+        { Install-JindaSoftware -InstallPowerShell7 -InstallYodeck } | Should Throw 'Yodeck: installation failed'
         $script:wingetCalls.Count | Should Be 19
         (@($script:wingetCalls | ForEach-Object { $_[2] }) -contains '9NKSQGP7F2NH') | Should Be $false
     }
@@ -710,13 +717,14 @@ Describe 'Installer entry point preserves the OpenSSH choice' {
     It 'forwards both opt-in and app-skip flags to runtime relaunch and installation' {
         $EnableOpenSSH = $true
         $SkipApps = $true
+        $InstallPowerShell7 = $true
         $LanIPAddress = '192.168.50.40'
         & $script:installerEntry
         Assert-MockCalled Invoke-JindaManagedScript -Times 1 -Exactly -Scope It -ParameterFilter {
-            ($ScriptArguments -join ' ') -eq '-EnableOpenSSH -SkipApps -LanIPAddress 192.168.50.40'
+            ($ScriptArguments -join ' ') -eq '-EnableOpenSSH -SkipApps -InstallPowerShell7 -LanIPAddress 192.168.50.40'
         }
         Assert-MockCalled Install-JindaSoftware -Times 1 -Exactly -Scope It -ParameterFilter {
-            $EnableOpenSSH -and $SkipApps -and $LanIPAddress -eq '192.168.50.40'
+            $EnableOpenSSH -and $SkipApps -and $InstallPowerShell7 -and $LanIPAddress -eq '192.168.50.40'
         }
     }
 
@@ -725,7 +733,7 @@ Describe 'Installer entry point preserves the OpenSSH choice' {
         $SkipApps = $false
         & $script:installerEntry
         Assert-MockCalled Invoke-JindaManagedScript -Times 1 -Exactly -Scope It -ParameterFilter { $ScriptArguments.Count -eq 0 }
-        Assert-MockCalled Install-JindaSoftware -Times 1 -Exactly -Scope It -ParameterFilter { -not $EnableOpenSSH -and -not $SkipApps -and $AppGroup -eq 'All' }
+        Assert-MockCalled Install-JindaSoftware -Times 1 -Exactly -Scope It -ParameterFilter { -not $EnableOpenSSH -and -not $SkipApps -and -not $InstallPowerShell7 -and $AppGroup -eq 'All' }
     }
 
     It 'keeps the app group through runtime relaunch and installation' {

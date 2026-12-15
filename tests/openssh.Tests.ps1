@@ -1,8 +1,9 @@
 # Auteur oorspronkelijke versie: Onbekend
 # Datum aanmaak: 2026-11-08
-# Laatste wijziging: 2026-11-26
+# Laatste wijziging: 2026-12-15
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-15 - Test het WireGuard-subnet in Heesch en Oss en LAN-toegang elders - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-11-26 - Codex (AI): PowerShell via OpenSSH - Onderzoek WiFi- en routerproblemen - codex://threads/01a1b634-cd12-7cb3-b767-b3fee1874916
 # Doel: Offline verificatie van de Windows OpenSSH-setup.
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'install-software.ps1')
@@ -43,7 +44,7 @@ Describe 'Windows OpenSSH installation and local subnet access' {
         Mock Get-NetFirewallRule { [pscustomobject]@{ Name = 'OpenSSH-Server-In-TCP' } }
         Mock Get-NetFirewallRule { $script:sshRule } -ParameterFilter { $PolicyStore -eq 'ActiveStore' }
         Mock Get-NetFirewallAddressFilter {
-            [pscustomobject]@{ LocalAddress = '192.168.50.40'; RemoteAddress = @('10.6.0.3/255.255.255.255', '192.168.50.32/255.255.255.224') }
+            [pscustomobject]@{ LocalAddress = '192.168.50.40'; RemoteAddress = @('10.6.0.0/255.255.255.0', '192.168.50.32/255.255.255.224') }
         }
         Mock Get-NetFirewallPortFilter { [pscustomobject]@{ Protocol = 'TCP'; LocalPort = '22' } }
         Mock Get-NetFirewallInterfaceFilter { [pscustomobject]@{ InterfaceAlias = 'Ethernet' } }
@@ -71,7 +72,7 @@ Describe 'Windows OpenSSH installation and local subnet access' {
         }
         Assert-MockCalled Set-NetFirewallRule -Times 1 -Exactly -Scope It -ParameterFilter {
             $Name -eq 'OpenSSH-Server-In-TCP' -and $PolicyStore -eq 'PersistentStore' -and
-            ($RemoteAddress -join ',') -eq '192.168.50.32/27,10.6.0.3' -and $LocalAddress -eq '192.168.50.40' -and
+            ($RemoteAddress -join ',') -eq '192.168.50.32/27,10.6.0.0/24' -and $LocalAddress -eq '192.168.50.40' -and
             $InterfaceAlias.Count -eq 1 -and $InterfaceAlias[0].IsMatch('Ethernet') -and
             -not $InterfaceAlias[0].IsMatch('Ethernet 2') -and $EdgeTraversalPolicy -eq 'Block' -and
             $LocalPort -eq 22 -and $Protocol -eq 'TCP' -and $Action -eq 'Allow' -and
@@ -148,23 +149,31 @@ Describe 'Windows OpenSSH installation and local subnet access' {
         Mock Get-NetFirewallRule { $null }
         Install-JindaOpenSSH | Should Be $false
         Assert-MockCalled New-NetFirewallRule -Times 1 -Exactly -Scope It -ParameterFilter {
-            $Name -eq 'OpenSSH-Server-In-TCP' -and ($RemoteAddress -join ',') -eq '192.168.50.32/27,10.6.0.3' -and
+            $Name -eq 'OpenSSH-Server-In-TCP' -and ($RemoteAddress -join ',') -eq '192.168.50.32/27,10.6.0.0/24' -and
             $LocalAddress -eq '192.168.50.40' -and $InterfaceAlias[0].IsMatch('Ethernet') -and
             $LocalPort -eq 22 -and [string]$Profile -eq 'Any'
         }
         Assert-MockCalled Set-NetFirewallRule -Times 0 -Exactly -Scope It
     }
 
-    It 'allows the Heesch management address alongside the selected LAN' {
+    It 'allows the WireGuard subnet alongside the selected Heesch LAN' {
         $script:sshAddresses[0].IPAddress = '192.168.52.41'
         $script:sshAddresses[0].PrefixLength = 24
         Mock Get-NetFirewallAddressFilter {
-            [pscustomobject]@{ LocalAddress = '192.168.52.41'; RemoteAddress = @('192.168.52.0/24', '10.6.0.2/32') }
+            [pscustomobject]@{ LocalAddress = '192.168.52.41'; RemoteAddress = @('192.168.52.0/24', '10.6.0.0/24') }
         }
         Install-JindaOpenSSH | Should Be $false
         Assert-MockCalled Set-NetFirewallRule -Times 1 -Exactly -Scope It -ParameterFilter {
-            ($RemoteAddress -join ',') -eq '192.168.52.0/24,10.6.0.2'
+            ($RemoteAddress -join ',') -eq '192.168.52.0/24,10.6.0.0/24'
         }
+    }
+
+    It 'adds the WireGuard subnet on the Oss reception PC and keeps other upstream addresses LAN-only' {
+        $script:sshAddresses[0].PrefixLength = 24
+        $script:sshAddresses[0].IPAddress = '192.168.0.81'
+        ((Get-JindaOpenSSHLan).RemoteAddresses -join ',') | Should Be '192.168.0.0/24,10.6.0.0/24'
+        $script:sshAddresses[0].IPAddress = '192.168.0.82'
+        ((Get-JindaOpenSSHLan).RemoteAddresses -join ',') | Should Be '192.168.0.0/24'
     }
 
     It 'reports a Windows restart requirement and postpones service activation' {

@@ -1,10 +1,11 @@
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-09
+# Laatste wijziging: 2026-12-15
 # Doel: De Windows-setup en doorgifte van opties aan installatiescripts offline testen.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-15 - Test de doorgifte van de optionele PowerShell 7-installatie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-09 - Test doorgifte van de VS Code-keuze aan het installatiescript - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # 2026-12-09 - Test voorwaardelijke WinGet-registratie en doorgaan na Nee - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'init.ps1')
@@ -281,7 +282,7 @@ Describe 'Initialization orchestrates the two existing scripts' {
         Mock Test-JindaWinGetRegistrationNeeded { $true }
         Mock Get-JindaSetupOptions {
             [pscustomobject]@{
-                InstallEssentialApps = $true; InstallOptionalApps = $true; InstallClamAV = $true
+                InstallEssentialApps = $true; InstallOptionalApps = $true; InstallClamAV = $true; InstallPowerShell7 = $true
                 CloseVSCodeForUpdate = $true; OpenSSH = $true; PowerShellRemoting = $true
                 LanIPAddress = '192.168.50.201'
             }
@@ -291,6 +292,7 @@ Describe 'Initialization orchestrates the two existing scripts' {
         ($script:initLaunches[0].Arguments -contains '-EnableOpenSSH') | Should Be $true
         ($script:initLaunches[0].Arguments -contains '-SkipApps') | Should Be $true
         $script:initLaunches[0].Arguments -contains '-InstallClamAV' | Should Be $false
+        $script:initLaunches[0].Arguments -contains '-InstallPowerShell7' | Should Be $false
         $script:initLaunches[0].Arguments -contains '-CloseVSCodeForUpdate' | Should Be $false
         ($script:initLaunches[1].Arguments -contains '-EnableWinRM') | Should Be $true
         Assert-MockCalled Register-JindaExistingWinGet -Times 0 -Exactly -Scope It
@@ -303,7 +305,7 @@ Describe 'Initialization orchestrates the two existing scripts' {
         Mock Read-Host { throw 'Unexpected prompt' }
         Mock Get-JindaSetupOptions {
             [pscustomobject]@{
-                InstallEssentialApps = $true; InstallOptionalApps = $false
+                InstallEssentialApps = $true; InstallOptionalApps = $false; InstallPowerShell7 = $false
                 InstallClamAV = $false; CloseVSCodeForUpdate = $false
             }
         }
@@ -346,6 +348,17 @@ Describe 'Initialization orchestrates the two existing scripts' {
         }
         Invoke-JindaInitialization -InstallClamAV Yes -RepairWinGet | Should Be 0
         ($script:initLaunches[0].Arguments -join ' ') | Should Be '-SkipApps -InstallClamAV'
+        Assert-MockCalled Repair-JindaWinGet -Times 1 -Exactly -Scope It
+    }
+
+    It 'runs the WinGet preparation and installer for PowerShell 7 on its own' {
+        Mock Get-JindaSetupOptions {
+            [pscustomobject]@{ InstallEssentialApps = $false; InstallOptionalApps = $false; InstallPowerShell7 = $true }
+        }
+        Invoke-JindaInitialization -InstallPowerShell7 Yes -RepairWinGet | Should Be 0
+        ($script:initLaunches[0].Arguments -join ' ') | Should Be '-SkipApps -InstallPowerShell7'
+        Assert-MockCalled Get-JindaSetupOptions -Times 1 -Exactly -Scope It -ParameterFilter { $InstallPowerShell7 -eq 'Yes' }
+        Assert-MockCalled Test-JindaWinGetRegistrationNeeded -Times 1 -Exactly -Scope It
         Assert-MockCalled Repair-JindaWinGet -Times 1 -Exactly -Scope It
     }
 
@@ -570,6 +583,7 @@ Describe 'Initialization entry point forwards the repair switch' {
         $InstallApps = 'No'
         $InstallEssentialApps = 'Yes'
         $InstallOptionalApps = 'No'
+        $InstallPowerShell7 = 'Yes'
         $InstallProjectionPlayers = 'Yes'
         $InstallYodeck = 'No'
         $InstallXibo = 'Yes'
@@ -591,7 +605,7 @@ Describe 'Initialization entry point forwards the repair switch' {
             ($ScriptArguments -join ' ') -match '-RemoveDiscord Yes' -and
             ($ScriptArguments -join ' ') -match '-LockChromeDownloads No' -and
             ($ScriptArguments -join ' ') -match '-CheckWindowsUpdates Yes' -and
-            ($ScriptArguments -join ' ') -match '-InstallEssentialApps Yes -InstallOptionalApps No' -and
+            ($ScriptArguments -join ' ') -match '-InstallEssentialApps Yes -InstallOptionalApps No -InstallPowerShell7 Yes' -and
             ($ScriptArguments -join ' ') -match '-InstallProjectionPlayers Yes -InstallYodeck No -InstallXibo Yes' -and
             ($ScriptArguments -join ' ') -match '-WindowsHelloStatus Settings opened' -and
             $ScriptArguments -contains '10.20.30.40'
@@ -616,9 +630,10 @@ Describe 'Initialization entry point forwards the repair switch' {
         $OpenSSH = 'Yes'
         $InstallEssentialApps = 'No'
         $InstallOptionalApps = 'Yes'
+        $InstallPowerShell7 = 'No'
         & $script:initEntry
         Assert-MockCalled Invoke-JindaInitialization -Times 1 -Exactly -Scope It -ParameterFilter {
-            $RepairWinGet -and $RegisterWinGet -eq 'Yes' -and $OpenSSH -eq 'Yes' -and $InstallEssentialApps -eq 'No' -and $InstallOptionalApps -eq 'Yes'
+            $RepairWinGet -and $RegisterWinGet -eq 'Yes' -and $OpenSSH -eq 'Yes' -and $InstallEssentialApps -eq 'No' -and $InstallOptionalApps -eq 'Yes' -and $InstallPowerShell7 -eq 'No'
         }
     }
 

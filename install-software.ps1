@@ -1,9 +1,10 @@
 #Requires -Version 5.1
 # Auteur oorspronkelijke versie: Onbekend
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-09
+# Laatste wijziging: 2026-12-15
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-15 - Sta het WireGuard-subnet toe voor salon-SSH en maak PowerShell 7 optioneel - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-09 - Codex (AI): Installeer stabiele PowerShell via WinGet als MSIX - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # 2026-11-26 - Codex (AI): PowerShell via OpenSSH - Onderzoek WiFi- en routerproblemen - codex://threads/01a1b634-cd12-7cb3-b767-b3fee1874916
 # 2026-11-26 - Codex (AI): Startcontrole vanuit de volledige PowerShell-installatie - Onderzoek WiFi- en routerproblemen - codex://threads/01a1b634-cd12-7cb3-b767-b3fee1874916
@@ -40,6 +41,8 @@ Allow a normal close of VS Code in this desktop session when an update is availa
 Install Yodeck Player independently of the regular app group.
 .PARAMETER InstallXibo
 Install Xibo Player for manual launch independently of the regular app group.
+.PARAMETER InstallPowerShell7
+Installs or upgrades PowerShell 7 independently of the regular app groups.
 .PARAMETER InstallClamAV
 Install ClamAV for manual scans independently of the regular app group.
 #>
@@ -54,7 +57,8 @@ param(
     [Parameter(DontShow = $true)][switch]$RuntimeReady,
     [switch]$InstallYodeck,
     [switch]$InstallXibo,
-    [switch]$InstallClamAV
+    [switch]$InstallClamAV,
+    [switch]$InstallPowerShell7
 )
 
 # BEGIN shared runtime (kept identical in all entry scripts).
@@ -403,13 +407,18 @@ function Get-JindaOpenSSHLan {
     }
     $networkAddress = $network -join '.'
     $subnet = "$networkAddress/$($lan.PrefixLength)"
+    $remoteAddresses = @($subnet)
+    if ($lan.IPAddress -like '192.168.52.*' -or $lan.IPAddress -like '192.168.50.*' -or
+        $lan.IPAddress -eq '192.168.0.81') {
+        $remoteAddresses += '10.6.0.0/24'
+    }
     [pscustomobject]@{
         Address = $lan.IPAddress
         InterfaceAlias = $lan.InterfaceAlias
         InterfacePattern = [System.Management.Automation.WildcardPattern]::Escape($lan.InterfaceAlias)
         Subnet = $subnet
         SubnetWithMask = "$networkAddress/$($mask -join '.')"
-        RemoteAddresses = @($subnet; Get-JindaWireGuardManagementAddress -LanAddress $lan.IPAddress)
+        RemoteAddresses = $remoteAddresses
     }
 }
 
@@ -448,7 +457,8 @@ function Test-JindaOpenSSHSetup {
     $interfaceFilter = Get-NetFirewallInterfaceFilter -AssociatedNetFirewallRule $rule -ErrorAction Stop
     $remoteAddresses = @($addressFilter.RemoteAddress | ForEach-Object {
         if ($_ -eq $Lan.SubnetWithMask) { $Lan.Subnet }
-        else { $_ -replace '/(?:32|255\.255\.255\.255)$', '' }
+        elseif ($_ -eq '10.6.0.0/255.255.255.0') { '10.6.0.0/24' }
+        else { $_ }
     })
     if ([string]$rule.Enabled -ne 'True' -or [string]$rule.Profile -ne 'Any' -or
         $rule.Direction -ne 'Inbound' -or $rule.Action -ne 'Allow' -or $rule.EdgeTraversalPolicy -ne 'Block' -or
@@ -647,7 +657,7 @@ function Install-JindaOpenSSH {
 
     # Use Microsoft's in-box features, serviced by Windows Update, not a preview MSI.
     # https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse
-    if (-not $PSCmdlet.ShouldProcess('Windows OpenSSH client and server', 'Install and enable SSH for the selected LAN and its WireGuard management address (TCP 22)')) { return $false }
+    if (-not $PSCmdlet.ShouldProcess('Windows OpenSSH client and server', 'Install and enable SSH for the selected LAN and the salon WireGuard subnet (TCP 22)')) { return $false }
     $ErrorActionPreference = 'Stop'
     $lan = Get-JindaOpenSSHLan -Address $LanIPAddress
     $restartNeeded = $false
@@ -747,7 +757,7 @@ function Get-JindaSoftwarePackages {
     # Ordinary apps without the Essential flag belong to the optional group.
     return @(
         @{ Id = 'TeamViewer.TeamViewer'; Name = 'TeamViewer'; Source = 'winget'; Scope = 'machine'; Extra = @('--installer-type', 'nullsoft'); Essential = $true }
-        @{ Id = 'Microsoft.PowerShell'; Name = 'PowerShell 7'; Source = 'winget'; Scope = 'user'; Extra = @('--installer-type', 'msix'); Essential = $true }
+        @{ Id = 'Microsoft.PowerShell'; Name = 'PowerShell 7'; Source = 'winget'; Scope = 'user'; Extra = @('--installer-type', 'msix') }
         @{ Id = 'Google.Chrome'; Name = 'Google Chrome'; Source = 'winget'; Scope = 'machine'; Extra = @(); Essential = $true }
         @{ Id = 'Windows.OpenSSH'; Name = 'OpenSSH client and server'; Source = 'windows-capability' }
         @{ Id = 'Microsoft.VisualStudioCode'; Name = 'Visual Studio Code'; Source = 'winget'; Scope = 'machine'; Extra = @(); Essential = $true }
@@ -916,7 +926,7 @@ function Install-JindaSoftware {
         [switch]$EnableOpenSSH, [switch]$SkipApps, [string]$LanIPAddress, [string]$SshPublicKey,
         [ValidateSet('All', 'Essential', 'Optional')][string]$AppGroup = 'All',
         [switch]$CloseVSCodeForUpdate,
-        [switch]$InstallYodeck, [switch]$InstallXibo, [switch]$InstallClamAV
+        [switch]$InstallYodeck, [switch]$InstallXibo, [switch]$InstallClamAV, [switch]$InstallPowerShell7
     )
 
     Set-StrictMode -Version Latest
@@ -936,6 +946,8 @@ function Install-JindaSoftware {
                 Write-Host 'OpenSSH was not selected; existing installation and settings are unchanged.'
                 continue
             }
+        } elseif ($package.Id -eq 'Microsoft.PowerShell') {
+            if (-not $InstallPowerShell7) { continue }
         } elseif ($package.Id -eq 'Yodeck.Player') {
             if (-not $InstallYodeck) { continue }
         } elseif ($package.Id -eq 'Xibo.Player') {
@@ -1083,10 +1095,11 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($InstallYodeck) { $scriptArguments += '-InstallYodeck' }
         if ($InstallXibo) { $scriptArguments += '-InstallXibo' }
         if ($InstallClamAV) { $scriptArguments += '-InstallClamAV' }
+        if ($InstallPowerShell7) { $scriptArguments += '-InstallPowerShell7' }
         if ($LanIPAddress) { $scriptArguments += @('-LanIPAddress', $LanIPAddress) }
         if ($SshPublicKey) { $scriptArguments += @('-SshPublicKey', $SshPublicKey) }
         $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -WhatIf:$WhatIfPreference -Work {
-            if (Install-JindaSoftware -EnableOpenSSH:$EnableOpenSSH -SkipApps:$SkipApps -AppGroup $AppGroup -CloseVSCodeForUpdate:$CloseVSCodeForUpdate -LanIPAddress $LanIPAddress -SshPublicKey $SshPublicKey -InstallYodeck:$InstallYodeck -InstallXibo:$InstallXibo -InstallClamAV:$InstallClamAV) { return 3010 }
+            if (Install-JindaSoftware -EnableOpenSSH:$EnableOpenSSH -SkipApps:$SkipApps -AppGroup $AppGroup -CloseVSCodeForUpdate:$CloseVSCodeForUpdate -LanIPAddress $LanIPAddress -SshPublicKey $SshPublicKey -InstallYodeck:$InstallYodeck -InstallXibo:$InstallXibo -InstallClamAV:$InstallClamAV -InstallPowerShell7:$InstallPowerShell7) { return 3010 }
             return 0
         }
         exit $exitCode

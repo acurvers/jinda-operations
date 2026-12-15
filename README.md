@@ -39,9 +39,10 @@ hun eigen taalinstelling.
 | Vraag | Enter kiest | Bij nee |
 | --- | --- | --- |
 | Set up a Windows Hello PIN for this Windows account? | Nee | Slaat Windows Hello over |
-| Install essential apps (TeamViewer, PowerShell 7, VS Code, Everything, Notepad++, Chrome, LastPass and Git Bash)? | Ja | Slaat de acht essentiële apps over |
+| Install essential apps (TeamViewer, VS Code, Everything, Notepad++, Chrome, LastPass and Git Bash)? | Ja | Slaat de zeven essentiële apps over |
 | Stop VS Code if needed for update? | Ja | Laat een geopend VS Code-venster met rust en stelt de update uit zolang VS Code draait. |
-| Install optional apps? | Nee | Slaat de overige apps over |
+| Install optional apps? | Nee | Slaat de optionele appgroep over |
+| Install or update PowerShell 7? | Nee | Slaat de PowerShell 7-installatie en -update over |
 | Install projection players? | Nee | Slaat de twee playervragen over |
 | Install Yodeck Player? | Nee | Verschijnt na Yes bij projectieplayers |
 | Install Xibo Player? | Nee | Verschijnt na Yes bij projectieplayers |
@@ -85,7 +86,7 @@ wachtwoord, stel dan eerst een wachtwoord in. Met `-WindowsHelloPin No` kun je
 de stap overslaan.
 
 Voor vooraf ingevulde keuzes kun je `-InstallEssentialApps Yes|No`, `-InstallOptionalApps Yes|No`,
-`-RemoteDesktop Yes|No`, `-PowerShellRemoting Yes|No`, `-OpenSSH Yes|No`,
+`-InstallPowerShell7 Yes|No`, `-RemoteDesktop Yes|No`, `-PowerShellRemoting Yes|No`, `-OpenSSH Yes|No`,
 `-RemoveBundledApps Yes|No`, `-RemoveDiscord Yes|No` en `-LockChromeDownloads Yes|No`
 aan init meegeven. Het bestaande `-InstallApps Yes|No`
 vult de keuze voor beide groepen in. Een expliciete keuze per groep heeft voorrang.
@@ -96,8 +97,8 @@ Gebruik bij meerdere
 netwerkadressen een expliciet `-LanIPAddress` om ook de LAN-keuze vooraf in te vullen.
 
 OpenSSH heeft een eigen keuze, onafhankelijk van apps installeren, RDP en WinRM.
-Kies bij beide appgroepen **N** en bij OpenSSH **Y** om alleen de SSH-onderdelen
-te installeren. Daarna volgt de normale Windows-configuratie.
+Kies **Y** bij OpenSSH en **N** bij de appgroepen en afzonderlijke appkeuzes
+om alleen de SSH-onderdelen te installeren. Daarna volgt de normale Windows-configuratie.
 RDP, WinRM en SSH gebruiken dezelfde LAN-keuze.
 
 Met **Y** bij verwijderen ruimt de configuratie de Windows-apps LinkedIn en Microsoft Solitaire Collection op
@@ -140,8 +141,8 @@ de huidige runtime, PATH en Microsoft Store-installaties. Previewversies
 en 32-bits runtimes worden overgeslagen. Zonder geschikte PowerShell 7
 starten ze in Windows PowerShell 5.1.
 
-De installatie voegt de nieuwste stabiele PowerShell toe. Het configuratiescript
-zoekt daarna opnieuw naar de nieuwste aanwezige versie. Er wordt geen
+Met **Y** bij de afzonderlijke PowerShell 7-vraag installeert of actualiseert setup
+PowerShell 7. Het configuratiescript zoekt daarna opnieuw naar de nieuwste aanwezige versie. Er wordt geen
 uitvoeringsbeleid permanent gewijzigd.
 
 De taal- en LAN-configuratie gebruiken intern een verhoogd Windows PowerShell 5.1-proces
@@ -283,9 +284,9 @@ er is geen extra PowerShell-module nodig. Bij een echte updatefout stopt het scr
 voordat de apps beginnen. Kies je aan het begin geen app-installatie, dan wordt
 ook deze WinGet-update overgeslagen.
 
-TeamViewer, PowerShell 7, VS Code, Everything, Notepad++, Chrome, LastPass en Git inclusief Git Bash zijn essentieel.
-Na de WinGet-controles komt TeamViewer als eerste en PowerShell 7 als tweede.
-Yodeck, Xibo en ClamAV hebben eigen keuzes. De overige apps vallen onder de
+TeamViewer, VS Code, Everything, Notepad++, Chrome, LastPass en Git inclusief Git Bash zijn essentieel.
+Als TeamViewer en PowerShell 7 beide zijn gekozen, installeert setup TeamViewer eerst.
+PowerShell 7, Yodeck, Xibo en ClamAV hebben eigen keuzes. De overige apps vallen onder de
 optionele keuze. `skip-apps.conf` geldt voor alle groepen.
 
 | App | Pakket / bron | Installatiebereik |
@@ -341,9 +342,9 @@ worden overgeslagen; verdere updates lopen via Windows Update. De service `sshd`
 wordt gestart en op automatisch starten gezet. De standaardfirewallregel
 `OpenSSH-Server-In-TCP` staat TCP 22 toe op de gekozen adapter en het
 bijbehorende lokale IPv4-adres. Toegang is beperkt tot het gekozen IPv4-subnet
-en op de salon-LAN's tot het WireGuard-adres van de beheer-pc
-(`10.6.0.2` in Heesch, `10.6.0.3` in Oss). De
-regel geldt op alle netwerkprofielen, waaronder Public. Het netwerkprofiel
+plus `10.6.0.0/24` op de salon-LAN’s in Heesch (`192.168.52.*`) en Oss
+(`192.168.50.*` en de balie-pc `192.168.0.81`). De regel geldt op alle
+netwerkprofielen, waaronder Public. Het netwerkprofiel
 van de adapter blijft zoals Windows het heeft ingesteld.
 
 Gebruik een bestaand Windows-account met wachtwoord (geen Windows Hello-pincode)
@@ -364,6 +365,7 @@ deactiveert geen eerder ingerichte SSH-service. `Windows.OpenSSH` activeren in
 `skip-apps.conf` slaat de stap ook bij **Y** over, met een melding in de uitvoer.
 Rechtstreeks `install-software.ps1` uitvoeren installeert standaard geen OpenSSH;
 gebruik daarvoor expliciet `-EnableOpenSSH`, eventueel met `-SkipApps` voor alleen SSH.
+Gebruik `-SkipApps -InstallPowerShell7` om alleen PowerShell 7 te installeren of bij te werken.
 Geef bij meerdere actieve LAN-adressen ook `-LanIPAddress <actief-IPv4-adres>` mee.
 Het deelscript stelt geen vragen; de y/n-vraag staat vooraf in `init.ps1`.
 De RDP/WinRM-keuzes regelen afzonderlijke protocollen.
@@ -557,7 +559,7 @@ niet aangepast.
 Bij WinRM = Y gebruikt de configuratie de nieuwste geinstalleerde stabiele,
 systeemwijd geïnstalleerde 64-bits PowerShell 7 om het endpoint `PowerShell.7` in te richten.
 Een ouder endpoint wordt bijgewerkt met behoud van zijn toegangsrechten.
-Met essentiële apps = Y installeert of actualiseert setup PowerShell 7 via MSIX voor
+Met **Y** bij de afzonderlijke PowerShell 7-vraag installeert of actualiseert setup PowerShell 7 via MSIX voor
 het uitvoerende account. Voor inkomende PowerShell-sessies via OpenSSH of WinRM is
 een aparte systeeminstallatie nodig, zoals PowerShell 7.6 LTS via MSI.
 Voor WinRM gebruikt setup de nieuwste al aanwezige systeeminstallatie. Ontbreekt
