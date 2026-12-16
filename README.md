@@ -10,7 +10,7 @@ de gekozen installatie en configuratie achter elkaar; de inhoud blijft in de twe
 
 De scripts komen rechtstreeks uit GitHub, onafhankelijk van GitHub Pages.
 De startopdracht haalt eenmaal het ZIP-pakket van main op en gebruikt daaruit
-init en beide deelscripts. Zo horen alle scripts bij dezelfde versie, zonder
+init, beide deelscripts en het Tailscale-script voor logupload. Zo horen alle scripts bij dezelfde versie, zonder
 GitHub API-verzoek. Alleen de instructiewebpagina gebruikt Pages.
 Een fout bij het ophalen stopt de uitvoering; er wordt geen oud lokaal script gestart.
 
@@ -26,9 +26,14 @@ voor de afsluitende accolade; standaard kiest init US-International.
 
 ## Keuzes vooraf
 
-Init biedt Windows Hello eerst aan vanuit de sessie van de ingelogde gebruiker.
-Na de eventuele UAC-vraag stelt init de overige vragen voordat het apps downloadt
-of Windows configureert.
+Init bereidt vóór de setupkeuzes de HTTPS-logupload naar de DS218 voor. Zo nodig
+installeert init Tailscale en opent het de aanmelding. Vraagt de DS218 om een
+uploadreferentie op een nieuwe pc, dan voer je de bestaande JindaLogs-gegevens in.
+Na een geslaagde upload bewaart init die versleuteld op de pc. Ook bij keuze O
+of bij een fout probeert init het setuplog te uploaden. De lokale kopie blijft bewaard.
+
+Init biedt Windows Hello aan vanuit de sessie van de ingelogde gebruiker.
+De setupkeuzes komen vóór de software-installatie en Windows-configuratie.
 
 De eigen vragen, statusmeldingen, waarschuwingen en foutmeldingen van de drie scripts
 zijn in het Engels. Uitvoer van Windows, WinGet en andere externe programma's volgt

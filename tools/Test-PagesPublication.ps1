@@ -1,10 +1,18 @@
 #Requires -Version 5.1
+# Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
+# Datum aanmaak: 2026-11-04
+# Laatste wijziging: 2026-12-16
+# Doel: Controleren welke scriptbestanden en instructies publiek beschikbaar zijn.
+# AI-chatnaam: Onbekend
+# AI-chatlink: Onbekend
+# Wijzigingshistorie:
+# 2026-12-16 - Verifieer ook het Tailscale-script dat de logvoorbereiding nodig heeft - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 <#
 .SYNOPSIS
 Controleert directe scriptdownloads of de Pages-webpagina voor een exacte commit.
 .DESCRIPTION
 Alleen lezen: geen installatie, herstart, publicatie of automatische retry van een
-geannuleerde workflow. Met -ScriptsOnly worden de drie scripts en skip-apps.conf uit het GitHub-ZIP
+geannuleerde workflow. Met -ScriptsOnly worden de vier scripts en skip-apps.conf uit het GitHub-ZIP
 byte voor byte gecontroleerd, zonder Pages. Zonder die switch wordt de geslaagde
 Pages-run plus index.html gecontroleerd. Exitcode 0 bevestigt de gekozen controle.
 #>
@@ -45,13 +53,15 @@ function Get-JindaPublicBlobSha {
 }
 
 function Get-JindaArchiveBlobShas {
+    param([string[]]$Paths)
+
     $response = Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/acurvers/jinda-operations/archive/refs/heads/main.zip' -TimeoutSec 60 -ErrorAction Stop
     Add-Type -AssemblyName System.IO.Compression
     $response.RawContentStream.Position = 0
     $archive = [IO.Compression.ZipArchive]::new($response.RawContentStream, [IO.Compression.ZipArchiveMode]::Read)
     try {
         $hashes = @{}
-        foreach ($path in @('init.ps1', 'install-software.ps1', 'set-windows-english.ps1', 'skip-apps.conf')) {
+        foreach ($path in $Paths) {
             $entry = $archive.GetEntry("jinda-operations-main/$path")
             if (-not $entry) { throw "Script ontbreekt in GitHub-ZIP: $path" }
             $stream = $entry.Open()
@@ -80,7 +90,9 @@ function Test-JindaPagesPublication {
     $headers = @{ Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
     # Optional for maintainers checking publication repeatedly; setup needs no API.
     if ($env:GH_TOKEN) { $headers.Authorization = 'Bearer ' + $env:GH_TOKEN }
-    $paths = if ($ScriptsOnly) { @('init.ps1', 'install-software.ps1', 'set-windows-english.ps1', 'skip-apps.conf') } else { @('index.html') }
+    $paths = if ($ScriptsOnly) {
+        @('init.ps1', 'install-software.ps1', 'set-windows-english.ps1', 'configure-tailscale.ps1', 'skip-apps.conf')
+    } else { @('index.html') }
     $tree = Invoke-RestMethod -Uri "$api/git/trees/${CommitSha}?recursive=1" -Headers $headers -TimeoutSec 20 -ErrorAction Stop
     if ($tree.truncated) { throw 'Git-bestandenlijst is onvolledig; publicatie niet bevestigd.' }
     $expected = @{}
@@ -91,7 +103,7 @@ function Test-JindaPagesPublication {
     }
 
     if ($ScriptsOnly) {
-        $downloaded = Get-JindaArchiveBlobShas
+        $downloaded = Get-JindaArchiveBlobShas -Paths $paths
         foreach ($path in $paths) {
             if ($downloaded[$path] -ne $expected[$path]) {
                 throw "GitHub-download $path wijkt af van de gevraagde commit."

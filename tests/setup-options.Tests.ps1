@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Controleer dat DS218-voorbereiding losstaat van de setupkeuzes - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Controleer dat de setupkeuzes geen uploadwachtwoord vragen - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de O-keuzes, gewiste selecties en de projectiesubkeuzes - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Verwijder Discord in de oorspronkelijke gebruikerssessie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -181,7 +182,7 @@ Describe 'Choices are collected once before unattended setup' {
         $options.OnlyStep | Should Be 'InstallPowerShell7'
         $options.InstallPowerShell7 | Should Be $true
         $options.DisableRecommendationsAndOffers | Should Be $false
-        $options.InstallTailscale | Should Be $false
+        ($options.PSObject.Properties.Name -contains 'InstallTailscale') | Should Be $false
         $options.OpenWin11Debloat | Should Be $false
         $script:prompts.Count | Should Be 4
         Assert-MockCalled Get-JindaUploadCredential -Times 0 -Exactly -Scope It

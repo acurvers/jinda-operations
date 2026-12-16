@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Bereid DS218-logupload voor voordat de setupvragen beginnen - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Publiceer OpenSSH-herstel via ingebouwde DISM bij een registratiefout - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Benoem de scriptuitvoering en de actieve stap in console en log - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Toon achteraf de RDP-, SSH- en WinRM-status en de beheerde inkomende regels - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -24,12 +25,13 @@
 # 2026-12-09 - Vraag zo nodig om WinGet-registratie voor het uitvoerende account - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 <#
 .SYNOPSIS
-Start Jinda setup: choose options first, optionally install software, then configure Windows.
+Start Jinda setup, prepare log uploads, collect choices, then install and configure Windows.
 .DESCRIPTION
-Requests administrator privileges when needed and collects all choices up front.
-Uses the two scripts from the same GitHub ZIP package and selects PowerShell again
+Requests administrator privileges when needed and prepares HTTPS log upload before the setup choices.
+Uses the companion scripts from the same GitHub ZIP package and selects PowerShell again
 after the optional software installation.
-Setup uploads logs over HTTPS to the DS218 using a provisioned Windows credential and keeps a local copy.
+Setup uploads logs over HTTPS to the DS218, including single-step runs and failures, and keeps a local copy.
+On an unprovisioned PC, interactive setup asks for the existing DS218 upload credential and saves it after a successful upload.
 An administrator can provision the device credential separately with Set-JindaMachineUploadCredential.
 Setup also accepts existing per-user credentials in %LOCALAPPDATA%\JindaOperations\JindaLogs.credential.xml.
 Interactive setup can open Win11Debloat in a separate window without waiting for it.
@@ -55,7 +57,7 @@ Ask (default), Yes or No. The question defaults to No.
 .PARAMETER InstallPowerShell7
 Ask (default), Yes or No. Installs or upgrades PowerShell 7 independently of both app groups. Defaults to No.
 .PARAMETER InstallTailscale
-Ask (default), Yes or No. Installs Tailscale if needed and offers browser sign-in before NAS log uploads. Defaults to No.
+Accepted for older start commands. Setup prepares Tailscale for DS218 log uploads automatically.
 .PARAMETER InstallProjectionPlayers
 Ask (default), Yes or No. Enables the separate Yodeck and Xibo choices.
 .PARAMETER InstallYodeck
@@ -106,13 +108,15 @@ param(
     [ValidateSet('Ask', 'Yes', 'No')][string]$CloseVSCodeForUpdate = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallOptionalApps = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallPowerShell7 = 'Ask',
-    [ValidateSet('Ask', 'Yes', 'No')][string]$InstallTailscale = 'Ask',
+    [Parameter(DontShow = $true)][ValidateSet('Ask', 'Yes', 'No')][string]$InstallTailscale = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$WindowsHelloPin = 'Ask',
     [Parameter(DontShow = $true)]
     [ValidateSet('Not checked', 'Skipped', 'No desktop session', 'Already available', 'Unavailable', 'Settings opened', 'Error')]
     [string]$WindowsHelloStatus = 'Not checked',
     [Parameter(DontShow = $true)][switch]$RuntimeReady,
     [Parameter(DontShow = $true)][string]$SetupPlan,
+    [Parameter(DontShow = $true)][ValidateSet('Prepare', 'Publish')][string]$LogUploadStage,
+    [Parameter(DontShow = $true)][string]$StartupLogPath,
     [ValidateSet('Ask', 'Yes', 'No')][string]$DisableRecommendationsAndOffers = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$RemoveDiscord = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallProjectionPlayers = 'Ask',
@@ -320,7 +324,7 @@ function Send-JindaSetupLog {
         --connect-timeout 4 --max-time 25 --header "X-Jinda-Log: $Name" --data-binary "@$Path" `
         'https://jinda-logs.ds218ac.synology.me/'
     if ($status -eq '401') {
-        throw 'The DS218 rejected the upload credential (HTTP 401). Update the provisioned credential for this PC.'
+        throw [UnauthorizedAccessException]::new('The DS218 rejected the upload credential (HTTP 401).')
     }
     if ($LASTEXITCODE -ne 0 -or $status -ne '201') {
         throw "DS218 log upload failed (curl $LASTEXITCODE, HTTP $status)."
@@ -328,13 +332,14 @@ function Send-JindaSetupLog {
 }
 
 function Publish-JindaSetupLog {
-    param([string]$Path, [switch]$QuietIfMissing)
+    param([string]$Path, [switch]$EnrollCredential)
 
     try {
-        $credential = Get-JindaUploadCredential
-        if (-not $credential) {
-            if (-not $QuietIfMissing) { Write-Host "Log kept locally until DS218 upload is provisioned: $Path" }
-            return
+        $credential = $null
+        try { $credential = Get-JindaUploadCredential }
+        catch {
+            if (-not $EnrollCredential) { throw }
+            Write-Warning "Could not read the stored DS218 credential: $($_.Exception.Message)"
         }
         $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
             $_.AddressState -eq 'Preferred' -and $_.IPAddress -notmatch '^(127\.|169\.254\.|0\.)'
@@ -342,12 +347,44 @@ function Publish-JindaSetupLog {
         $addressLabel = if ($addresses) { ($addresses | Select-Object -First 4) -join '_' } else { 'no-ipv4' }
         $computer = $env:COMPUTERNAME -replace '[^a-zA-Z0-9._-]', '_'
         $name = '{0}-{1}-{2}-{3}' -f $computer, $addressLabel, ([guid]::NewGuid().ToString('N')), (Split-Path -Leaf $Path)
-        Send-JindaSetupLog -Path $Path -Name $name -Credential $credential
+        if ($credential) {
+            try { Send-JindaSetupLog -Path $Path -Name $name -Credential $credential }
+            catch [UnauthorizedAccessException] {
+                if (-not $EnrollCredential) { throw }
+                Write-Warning $_.Exception.Message
+                $credential = $null
+            }
+        }
+        if (-not $credential) {
+            if (-not $EnrollCredential -or -not (Test-JindaInteractiveConsole)) {
+                throw 'No working DS218 upload credential is available. Enter the JindaLogs upload credential during interactive setup on this PC.'
+            }
+            $credential = Get-Credential -Message 'Enter the DS218 JindaLogs upload credential for this PC. Setup saves it after a successful upload.'
+            if (-not $credential) { throw 'DS218 credential entry was cancelled.' }
+            Send-JindaSetupLog -Path $Path -Name $name -Credential $credential
+            try {
+                Set-JindaMachineUploadCredential -Credential $credential
+                Write-Host 'DS218 upload credential saved in encrypted device storage.'
+            } catch { Write-Warning "The log was uploaded but the device credential could not be saved: $($_.Exception.Message)" }
+        }
         Write-Host "NAS log saved: $name"
     }
     catch {
         Write-Warning "Could not save the log on the DS218. Local copy: $Path. $($_.Exception.Message)"
     }
+}
+
+function Publish-JindaStartupLog {
+    param([string]$Path)
+
+    try {
+        $file = Get-Item -LiteralPath $Path -ErrorAction Stop
+        if ($file -isnot [IO.FileInfo] -or $file.FullName -notmatch '^[A-Z]:\\.*\\JindaOperations\\Logs\\init-startup-\d{8}-\d{6}-\d+\.log$' -or
+            ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'The startup log path does not identify a local Jinda setup transcript.'
+        }
+        Publish-JindaSetupLog -Path $file.FullName
+    } catch { Write-Warning "Could not read the startup log for DS218 upload. Local path: $Path. $($_.Exception.Message)" }
 }
 
 function Invoke-JindaManagedScript {
@@ -358,7 +395,7 @@ function Invoke-JindaManagedScript {
         [switch]$RuntimeReady,
         [switch]$WindowsPowerShell,
         [scriptblock]$Work,
-        [switch]$LocalLogOnly
+        [switch]$EnrollUploadCredential
     )
     $ErrorActionPreference = 'Stop'
     # WhatIf causes no elevation, download, log creation or settings changes.
@@ -374,7 +411,8 @@ function Invoke-JindaManagedScript {
     try {
         $logFolder = Join-Path $env:LOCALAPPDATA 'JindaOperations\Logs'
         $null = New-Item -ItemType Directory -Path $logFolder -Force
-        $logName = '{0}-{1}-{2}.log' -f [IO.Path]::GetFileNameWithoutExtension($ScriptPath), (Get-Date -Format 'yyyyMMdd-HHmmss'), $PID
+        $logPrefix = if ($EnrollUploadCredential) { 'init-upload' } else { [IO.Path]::GetFileNameWithoutExtension($ScriptPath) }
+        $logName = '{0}-{1}-{2}.log' -f $logPrefix, (Get-Date -Format 'yyyyMMdd-HHmmss'), $PID
         $logPath = Join-Path $logFolder $logName
         $null = Start-Transcript -LiteralPath $logPath -Force
         $transcriptStarted = $true
@@ -392,7 +430,7 @@ function Invoke-JindaManagedScript {
     finally {
         if ($transcriptStarted) {
             $null = Stop-Transcript -ErrorAction SilentlyContinue
-            if (-not $LocalLogOnly) { Publish-JindaSetupLog -Path $logPath }
+            Publish-JindaSetupLog -Path $logPath -EnrollCredential:$EnrollUploadCredential
         }
     }
 }
@@ -574,10 +612,22 @@ function Initialize-JindaUploadTailscale {
     return 0
 }
 
+function Get-JindaUploadTailscaleStatus {
+    param([string]$Path)
+
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try { return Get-JindaTailscaleStatus $Path }
+        catch {
+            if ($attempt -eq 3) { throw }
+            Start-Sleep -Seconds 2
+        }
+    }
+}
+
 function Connect-JindaUploadTailscale {
     param([string]$Path, [switch]$NewInstall)
 
-    $status = Get-JindaTailscaleStatus $Path
+    $status = Get-JindaUploadTailscaleStatus $Path
     if ($status.BackendState -eq 'Running') {
         Write-Host 'Tailscale is already connected. Keeping the current tailnet.'
         return
@@ -586,7 +636,7 @@ function Connect-JindaUploadTailscale {
     $arguments = @('up', '--json', '--timeout=5s')
     if ($NewInstall) { $arguments += @('--accept-dns=false', '--accept-routes=false') }
     $result = Invoke-JindaTailscaleCli $Path $arguments
-    $status = Get-JindaTailscaleStatus $Path
+    $status = Get-JindaUploadTailscaleStatus $Path
     if ($result.ExitCode -ne 0 -and $status.BackendState -notin @('Running', 'NeedsLogin', 'NeedsMachineAuth')) {
         throw "Tailscale could not connect (state: $($status.BackendState))."
     }
@@ -605,7 +655,7 @@ function Connect-JindaUploadTailscale {
         $timer = [Diagnostics.Stopwatch]::StartNew()
         while ($status.BackendState -eq 'NeedsLogin' -and $timer.Elapsed.TotalSeconds -lt 90) {
             Start-Sleep -Seconds 3
-            $status = Get-JindaTailscaleStatus $Path
+            $status = Get-JindaUploadTailscaleStatus $Path
         }
     }
     if ($status.BackendState -eq 'Running') {
@@ -614,6 +664,16 @@ function Connect-JindaUploadTailscale {
         Write-Warning 'The selected tailnet requires device approval. Setup will continue.'
     } else {
         Write-Warning "Tailscale is not connected (state: $($status.BackendState)). Setup will continue."
+    }
+}
+
+function Invoke-JindaLogUploadPreparation {
+    param([string]$ScriptPath, [string]$Build, [switch]$RuntimeReady)
+
+    Invoke-JindaManagedScript -ScriptPath $ScriptPath -ScriptArguments @('-LogUploadStage', 'Prepare') -RuntimeReady:$RuntimeReady -EnrollUploadCredential -Work {
+        Write-Host $Build
+        Write-Host '[START] Prepare Tailscale and HTTPS log upload to the DS218'
+        Initialize-JindaUploadTailscale
     }
 }
 
@@ -928,7 +988,7 @@ function Get-JindaSetupOptions {
         [string]$InstallProjectionPlayers = 'Ask', [string]$InstallYodeck = 'Ask', [string]$InstallXibo = 'Ask',
         [string]$InstallClamAV = 'Ask', [string]$LockChromeDownloads = 'Ask', [string]$CheckWindowsUpdates = 'Ask',
         [switch]$IncludeStartup, [string]$DisableRecommendationsAndOffers = 'Ask',
-        [string]$WindowsHelloPin = 'Ask', [string]$InstallTailscale = 'Ask'
+        [string]$WindowsHelloPin = 'Ask'
     )
     $options = [pscustomobject]@{
         OnlyStep = ''; DisableRecommendationsAndOffers = $false
@@ -937,7 +997,7 @@ function Get-JindaSetupOptions {
         InstallProjectionPlayers = $false; InstallYodeck = $false; InstallXibo = $false; InstallClamAV = $false
         RemoteDesktop = $false; PowerShellRemoting = $false; OpenSSH = $false; RemoveBundledApps = $false
         RemoveDiscord = $false; LockChromeDownloads = $false; CheckWindowsUpdates = $false
-        InstallTailscale = $false; OpenWin11Debloat = $false; InstallWinRMPowerShell7 = $false
+        OpenWin11Debloat = $false; InstallWinRMPowerShell7 = $false
         RegisterWinGet = $false; LanIPAddress = ''; LanInterfaceAlias = ''; LanPrefixLength = $null
     }
     Write-Host 'Choose the setup options. Use O to run only the current step.'
@@ -981,9 +1041,6 @@ function Get-JindaSetupOptions {
     Read-JindaSetupChoice $options LockChromeDownloads 'Restrict Chrome downloads to the Downloads folder?' -Choice $LockChromeDownloads -Default $true
     Read-JindaSetupChoice $options CheckWindowsUpdates 'Check for Windows updates?' -Choice $CheckWindowsUpdates
     if ($IncludeStartup -and -not $options.OnlyStep) {
-        if ($InstallTailscale -ne 'Ask' -or (Test-JindaInteractiveConsole)) {
-            Read-JindaSetupChoice $options InstallTailscale 'Install Tailscale if needed and sign in before uploading DS218 logs?' -Choice $InstallTailscale
-        }
         if (-not $options.OnlyStep -and (Test-JindaDesktopSession)) {
             Read-JindaSetupChoice $options OpenWin11Debloat 'Open the interactive Win11Debloat tool in a separate window?'
         }
@@ -1187,7 +1244,6 @@ function Invoke-JindaInitialization {
         [ValidateSet('Ask', 'Yes', 'No')][string]$CloseVSCodeForUpdate = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$InstallOptionalApps = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$InstallPowerShell7 = 'Ask',
-        [ValidateSet('Ask', 'Yes', 'No')][string]$InstallTailscale = 'Ask',
         [string]$WindowsHelloStatus = 'Not checked',
         [ValidateSet('Ask', 'Yes', 'No')][string]$InstallProjectionPlayers = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$InstallYodeck = 'Ask',
@@ -1226,15 +1282,10 @@ function Invoke-JindaInitialization {
             LanIPAddress = $LanIPAddress
         }
         $options = Get-JindaSetupOptions @choices
-        $configureUploadTailscale = $InstallTailscale -eq 'Yes'
-        if ($InstallTailscale -eq 'Ask' -and (Test-JindaInteractiveConsole)) {
-            $configureUploadTailscale = Read-JindaYesNo -Prompt 'Install Tailscale if needed and sign in before uploading DS218 logs?'
-        }
         $openWin11Debloat = (Test-JindaDesktopSession) -and
             (Read-JindaYesNo -Prompt 'Open the interactive Win11Debloat tool in a separate window?')
         Resolve-JindaSetupDependencies -Options $options -RegisterWinGet $RegisterWinGet
     } else {
-        $configureUploadTailscale = $options.InstallTailscale
         $openWin11Debloat = $options.OpenWin11Debloat
     }
     $onlyStep = $options.OnlyStep
@@ -1246,7 +1297,7 @@ function Invoke-JindaInitialization {
     $installSoftwareSelected = $installAppsSelected -or $options.InstallPowerShell7 -or $options.InstallClamAV -or $options.InstallYodeck -or $options.InstallXibo -or $options.OpenSSH -or $closeVSCodeOnly
     $configureWindows = -not $onlyStep -or $options.RemoteDesktop -or $options.PowerShellRemoting -or $options.RemoveBundledApps -or $options.LockChromeDownloads
     if ($onlyStep -and -not ($installSoftwareSelected -or $configureWindows -or $installWinRMPowerShell7 -or
-        $registerExistingWinGet -or $configureUploadTailscale -or $openWin11Debloat -or $options.RemoveDiscord -or $options.CheckWindowsUpdates)) {
+        $registerExistingWinGet -or $openWin11Debloat -or $options.RemoveDiscord -or $options.CheckWindowsUpdates)) {
         Write-Host 'The selected step was skipped.'
         return 0
     }
@@ -1256,7 +1307,6 @@ function Invoke-JindaInitialization {
         'Stop VS Code if needed for update' = $options.CloseVSCodeForUpdate
         'Install optional apps' = $options.InstallOptionalApps
         'Install or update PowerShell 7' = $options.InstallPowerShell7
-        'Set up Tailscale for DS218 log uploads' = $configureUploadTailscale
         'Install Yodeck Player' = $options.InstallYodeck
         'Install Xibo Player' = $options.InstallXibo
         'Install ClamAV for on-demand scans' = $options.InstallClamAV
@@ -1304,16 +1354,6 @@ function Invoke-JindaInitialization {
         }
     }
     Write-Host "Using scripts from GitHub package: $folder"
-
-    $tailscaleCode = 0
-    if ($configureUploadTailscale) {
-        Write-Host '[START] Set up Tailscale for DS218 log uploads'
-        try { $tailscaleCode = Initialize-JindaUploadTailscale }
-        catch {
-            if ($onlyStep) { throw }
-            Write-Warning "Tailscale setup failed. Setup will continue: $($_.Exception.Message)"
-        }
-    }
 
     if ($registerExistingWinGet -and (-not $SetupOptions -or (Test-JindaWinGetRegistrationNeeded))) {
         Invoke-JindaStep 'Register WinGet for the current Windows account' { Register-JindaExistingWinGet }
@@ -1402,7 +1442,7 @@ function Invoke-JindaInitialization {
         Write-JindaWindowsVersion -IncludeSupport
     }
 
-    if ($tailscaleCode -eq 3010 -or $winrmPowerShellCode -eq 3010 -or $installCode -eq 3010 -or $configCode -eq 3010) {
+    if ($winrmPowerShellCode -eq 3010 -or $installCode -eq 3010 -or $configCode -eq 3010) {
         Write-Host 'Jinda setup completed. Restart Windows to apply the changes.'
         return 3010
     }
@@ -1412,29 +1452,37 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.10.1 | Last modified: 2026-12-16 16:17:40 +01:00'
+    $build = 'Jinda init 1.11.0 | Last modified: 2026-12-16 16:25:41 +01:00'
     $startupLog = $null
     $startupTranscript = $false
+    $startupLogHandled = $false
+    $logPreparationCode = $null
     $options = $null
     $exitCode = 1
     $userOnlySteps = @('DisableRecommendationsAndOffers', 'RemoveUserDiscord', 'WindowsHelloPin')
     try {
-        if (-not $RuntimeReady) {
+        if (-not $RuntimeReady -and -not $LogUploadStage) {
             Write-Host $build
             Write-Host "[START] init.ps1 | PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition)) | setup entry"
         }
         if ($WhatIfPreference) {
             $exitCode = Invoke-JindaInitialization -WhatIf
+        } elseif ($LogUploadStage -eq 'Prepare') {
+            $exitCode = Invoke-JindaLogUploadPreparation -ScriptPath $PSCommandPath -Build $build -RuntimeReady:$RuntimeReady
+        } elseif ($LogUploadStage -eq 'Publish') {
+            if (-not (Test-JindaAdministrator)) { throw 'Administrator privileges are required for DS218 device credentials.' }
+            Publish-JindaStartupLog -Path $StartupLogPath
+            $exitCode = 0
         } elseif (-not $RuntimeReady) {
-            $choiceArguments = @{}
-            foreach ($name in (Get-Command Get-JindaSetupOptions).Parameters.Keys) {
-                if ($PSBoundParameters.ContainsKey($name)) { $choiceArguments[$name] = $PSBoundParameters[$name] }
+            $logPreparationProblem = $null
+            try {
+                $logPreparationCode = Invoke-JindaLogUploadPreparation -ScriptPath $PSCommandPath -Build $build
+                if ($logPreparationCode -notin @(0, 3010)) {
+                    $logPreparationProblem = "Preparation exited with code $logPreparationCode."
+                }
+            } catch {
+                $logPreparationProblem = $_.Exception.Message
             }
-            $options = Invoke-JindaStep 'Collect setup choices' { Get-JindaSetupOptions @choiceArguments -IncludeStartup }
-            Invoke-JindaStep 'Check prerequisites for the selected steps' {
-                Resolve-JindaSetupDependencies -Options $options -RegisterWinGet $RegisterWinGet -AllowOnly
-            }
-            Invoke-JindaStep 'Check LAN selection for remote access' { Set-JindaSetupLan -Options $options -Address $LanIPAddress }
             try {
                 $startupFolder = Join-Path $env:LOCALAPPDATA 'JindaOperations\Logs'
                 New-Item -ItemType Directory -Path $startupFolder -Force -ErrorAction Stop | Out-Null
@@ -1446,6 +1494,18 @@ if ($MyInvocation.InvocationName -ne '.') {
                 $startupLog = $null
                 Write-Warning "Could not start the pre-UAC log: $($_.Exception.Message)"
             }
+            if ($logPreparationProblem) {
+                Write-Warning "DS218 log upload preparation failed. Setup will continue and keep local logs. $logPreparationProblem"
+            }
+            $choiceArguments = @{}
+            foreach ($name in (Get-Command Get-JindaSetupOptions).Parameters.Keys) {
+                if ($PSBoundParameters.ContainsKey($name)) { $choiceArguments[$name] = $PSBoundParameters[$name] }
+            }
+            $options = Invoke-JindaStep 'Collect setup choices' { Get-JindaSetupOptions @choiceArguments -IncludeStartup }
+            Invoke-JindaStep 'Check prerequisites for the selected steps' {
+                Resolve-JindaSetupDependencies -Options $options -RegisterWinGet $RegisterWinGet -AllowOnly
+            }
+            Invoke-JindaStep 'Check LAN selection for remote access' { Set-JindaSetupLan -Options $options -Address $LanIPAddress }
             try {
                 if ($options.DisableRecommendationsAndOffers) {
                     Invoke-JindaStep 'Turn off Windows recommendations and offers for the current user' { Disable-JindaRecommendationsAndOffers }
@@ -1463,6 +1523,7 @@ if ($MyInvocation.InvocationName -ne '.') {
                 if ($options.OnlyStep -in $userOnlySteps) { Write-JindaRemoteAccessSummary }
             }
         } else {
+            if ($StartupLogPath) { Publish-JindaStartupLog -Path $StartupLogPath }
             if (-not $SetupPlan) { throw 'Relaunch setup from its normal start command to select the options first.' }
             $options = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($SetupPlan)) | ConvertFrom-Json -ErrorAction Stop
         }
@@ -1471,22 +1532,30 @@ if ($MyInvocation.InvocationName -ne '.') {
             $startupTranscript = $false
         }
         if ($options) {
+            if ($startupLog -and (Test-JindaAdministrator)) {
+                Publish-JindaStartupLog -Path $startupLog
+                $startupLogHandled = $true
+            }
             if ($options.OnlyStep -in $userOnlySteps) {
                 $exitCode = 0
             } else {
                 $planJson = $options | ConvertTo-Json -Compress
                 $encodedPlan = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($planJson))
                 $scriptArguments = @('-Keyboard', $Keyboard, '-SetupPlan', $encodedPlan, '-WindowsHelloStatus', $WindowsHelloStatus)
+                $forwardStartupLog = $startupLog -and -not $startupLogHandled
+                if ($forwardStartupLog) { $scriptArguments += @('-StartupLogPath', $startupLog) }
                 if ($RepairWinGet -and -not $options.OnlyStep) { $scriptArguments += '-RepairWinGet' }
                 if ($SshPublicKey -and (-not $options.OnlyStep -or $options.OpenSSH)) { $scriptArguments += @('-SshPublicKey', $SshPublicKey) }
-                $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -LocalLogOnly:([bool]$options.OnlyStep) -Work {
+                $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -Work {
                     Write-Host $build
                     try {
                         Invoke-JindaInitialization -Keyboard $Keyboard -RepairWinGet:$RepairWinGet -SshPublicKey $SshPublicKey -WindowsHelloStatus $WindowsHelloStatus -SetupOptions $options
                     } finally { Write-JindaRemoteAccessSummary }
                 }
+                if ($forwardStartupLog) { $startupLogHandled = $true }
             }
         }
+        if ($exitCode -eq 0 -and $logPreparationCode -eq 3010) { $exitCode = 3010 }
     }
     catch {
         Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
@@ -1496,7 +1565,16 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
     finally {
         if ($startupTranscript) { Stop-Transcript -ErrorAction SilentlyContinue | Out-Null }
-        if ($startupLog -and -not $options.OnlyStep) { Publish-JindaSetupLog -Path $startupLog -QuietIfMissing }
+        if ($startupLog -and -not $startupLogHandled) {
+            try {
+                if ($null -ne $logPreparationCode -and -not (Test-JindaAdministrator)) {
+                    $arguments = @('-LogUploadStage', 'Publish', '-StartupLogPath', $startupLog, '-RuntimeReady')
+                    $null = Invoke-JindaChildProcess -Executable (Get-JindaPowerShell) -ScriptPath $PSCommandPath -ScriptArguments $arguments -Elevate -NonInteractive
+                } else {
+                    Publish-JindaStartupLog -Path $startupLog
+                }
+            } catch { Write-Warning "Startup log kept locally at $startupLog. $($_.Exception.Message)" }
+        }
     }
     exit $exitCode
 }
