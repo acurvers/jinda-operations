@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Pas de timers voor slaapstand en sluimerstand op netstroom aan met powercfg - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Selecteer voor WinRM het geregistreerde MSI-pakket van PowerShell 7.6 LTS en deel de voortgangsweergave - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Benoem de scriptuitvoering en de actieve stap in console en log - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Sla de algemene Windows-configuratie over als init.ps1 alleen een gekozen stap uitvoert - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -44,6 +45,8 @@ Active IPv4 address on this PC; required when a remote access option is selected
 Uninstall the LinkedIn and Microsoft Solitaire Collection Appx packages for all users and remove provisioning for new profiles.
 .PARAMETER LockChromeDownloads
 Require Chrome downloads to use the Downloads folder in each Windows user profile.
+.PARAMETER KeepPcOnline
+Prevent idle sleep on AC power, including after an unattended wake, and set the fixed AC hibernation timeout to zero.
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -56,6 +59,7 @@ param(
     [Parameter(DontShow = $true)][switch]$RuntimeReady,
     [Parameter(DontShow = $true)][switch]$WindowsLanguageWorker,
     [switch]$LockChromeDownloads,
+    [switch]$KeepPcOnline,
     [switch]$SelectedStepsOnly
 )
 
@@ -1004,11 +1008,26 @@ function Uninstall-JindaBundledApps {
     return [bool]$restartNeeded
 }
 
+function Set-JindaKeepPcOnline {
+    $powercfg = Get-Command powercfg.exe -CommandType Application -ErrorAction Stop
+    $PSNativeCommandUseErrorActionPreference = $false
+
+    foreach ($setting in @('STANDBYIDLE', 'UNATTENDSLEEP', 'HIBERNATEIDLE')) {
+        Write-Host "[START] powercfg: Set AC power timeout $setting to 0"
+        & $powercfg.Source /setacvalueindex SCHEME_CURRENT SUB_SLEEP $setting 0 | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "powercfg failed for AC power setting $setting (exit code $LASTEXITCODE)." }
+    }
+
+    & $powercfg.Source /setactive SCHEME_CURRENT | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "powercfg could not apply the current power plan (exit code $LASTEXITCODE)." }
+    Write-Host 'Idle sleep is disabled on AC power in the active power plan, including after Wake-on-LAN.'
+}
+
 function Invoke-JindaConfiguration {
     param(
         [string]$ScriptPath, [string]$Keyboard,
         [switch]$EnableRemoteDesktop, [switch]$EnableWinRM, [string]$LanIPAddress,
-        [switch]$RemoveBundledApps, [switch]$LockChromeDownloads, [switch]$SelectedStepsOnly
+        [switch]$RemoveBundledApps, [switch]$LockChromeDownloads, [switch]$KeepPcOnline, [switch]$SelectedStepsOnly
     )
     if ($PSVersionTable.PSEdition -ne 'Desktop') {
         # Keep live WinUserLanguage objects in one native Windows PowerShell process.
@@ -1019,6 +1038,7 @@ function Invoke-JindaConfiguration {
         if ($EnableWinRM) { $workerArguments += '-EnableWinRM' }
         if ($RemoveBundledApps) { $workerArguments += '-RemoveBundledApps' }
         if ($LockChromeDownloads) { $workerArguments += '-LockChromeDownloads' }
+        if ($KeepPcOnline) { $workerArguments += '-KeepPcOnline' }
         if ($SelectedStepsOnly) { $workerArguments += '-SelectedStepsOnly' }
         if ($LanIPAddress) { $workerArguments += @('-LanIPAddress', $LanIPAddress) }
         return Invoke-JindaChildProcess -Executable (Get-JindaWindowsPowerShell) -ScriptPath $ScriptPath -ScriptArguments $workerArguments -NonInteractive
@@ -1039,6 +1059,7 @@ function Invoke-JindaConfiguration {
         $steps['Configure browser bookmarks'] = { Set-JindaBrowserBookmarks }
     }
     if ($LockChromeDownloads) { $steps['Restrict Chrome downloads to the Downloads folder'] = { Set-JindaChromeDownloadDirectory } }
+    if ($KeepPcOnline) { $steps['Keep the PC awake on AC power'] = { Set-JindaKeepPcOnline } }
     if ($remotePlan) {
         $steps['Apply the selected LAN remote access configuration'] = {
             $remotePlan | Select-Object Address, RemoteAddresses, WinRMRemoteAddresses, PingRemoteAddresses, InterfaceAlias, EnableRemoteDesktop, EnableWinRM | Format-List | Out-Host
@@ -1076,10 +1097,11 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($EnableWinRM) { $forwardArguments += '-EnableWinRM' }
         if ($RemoveBundledApps) { $forwardArguments += '-RemoveBundledApps' }
         if ($LockChromeDownloads) { $forwardArguments += '-LockChromeDownloads' }
+        if ($KeepPcOnline) { $forwardArguments += '-KeepPcOnline' }
         if ($SelectedStepsOnly) { $forwardArguments += '-SelectedStepsOnly' }
         if ($LanIPAddress) { $forwardArguments += @('-LanIPAddress', $LanIPAddress) }
         $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $forwardArguments -RuntimeReady:$RuntimeReady -WindowsPowerShell:$WindowsLanguageWorker -WhatIf:$WhatIfPreference -Work {
-            Invoke-JindaConfiguration -ScriptPath $PSCommandPath -Keyboard $Keyboard -EnableRemoteDesktop:$EnableRemoteDesktop -EnableWinRM:$EnableWinRM -LanIPAddress $LanIPAddress -RemoveBundledApps:$RemoveBundledApps -LockChromeDownloads:$LockChromeDownloads -SelectedStepsOnly:$SelectedStepsOnly
+            Invoke-JindaConfiguration -ScriptPath $PSCommandPath -Keyboard $Keyboard -EnableRemoteDesktop:$EnableRemoteDesktop -EnableWinRM:$EnableWinRM -LanIPAddress $LanIPAddress -RemoveBundledApps:$RemoveBundledApps -LockChromeDownloads:$LockChromeDownloads -KeepPcOnline:$KeepPcOnline -SelectedStepsOnly:$SelectedStepsOnly
         }
         exit $exitCode
     }

@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de powercfg-opdrachten en foutmelding voor netstroom zonder Windows te wijzigen - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de achtergrondtaak voor het taalpakket met voortgang in de console - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # Run with the bundled Pester in Windows PowerShell 5.1.
 # Every command that changes Windows or installs a language is mocked.
@@ -12,6 +13,40 @@ $projectPath = Split-Path -Parent $PSScriptRoot
 . (Join-Path $projectPath 'set-windows-english.ps1')
 Import-Module International
 Import-Module LanguagePackManagement
+
+Describe 'Keep the PC awake on AC power' {
+    BeforeEach {
+        $script:powerCommands = @()
+        $script:powerFailure = ''
+        function Invoke-TestPowerCfg {
+            $command = $args -join ' '
+            $script:powerCommands += $command
+            $code = if ($script:powerFailure -and $command -like "*$script:powerFailure*") { 5 } else { 0 }
+            Set-Variable -Name LASTEXITCODE -Value $code -Scope 1
+        }
+        Mock Get-Command { [pscustomobject]@{ Source = 'Invoke-TestPowerCfg' } } -ParameterFilter { $Name -eq 'powercfg.exe' }
+    }
+
+    It 'applies only the three AC sleep settings and activates the current plan' {
+        Invoke-JindaConfiguration -SelectedStepsOnly -KeepPcOnline | Should Be 0
+        ($script:powerCommands -join ', ') | Should Be (
+            '/setacvalueindex SCHEME_CURRENT SUB_SLEEP STANDBYIDLE 0, ' +
+            '/setacvalueindex SCHEME_CURRENT SUB_SLEEP UNATTENDSLEEP 0, ' +
+            '/setacvalueindex SCHEME_CURRENT SUB_SLEEP HIBERNATEIDLE 0, /setactive SCHEME_CURRENT'
+        )
+    }
+
+    It 'does not change power settings when the option is not selected' {
+        Invoke-JindaConfiguration -SelectedStepsOnly | Should Be 0
+        $script:powerCommands.Count | Should Be 0
+    }
+
+    It 'reports which setting failed before activating the power plan' {
+        $script:powerFailure = 'UNATTENDSLEEP'
+        { Set-JindaKeepPcOnline } | Should Throw 'UNATTENDSLEEP (exit code 5)'
+        $script:powerCommands.Count | Should Be 2
+    }
+}
 
 Describe 'Display language pack progress' {
     It 'waits for the installation job and shows progress without copying regional settings' {

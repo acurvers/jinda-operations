@@ -59,6 +59,12 @@ hun eigen taalinstelling.
 | Uninstall Discord? (alleen als Discord is geïnstalleerd) | Nee | Discord blijft staan |
 | Restrict Chrome downloads to the Downloads folder? | Ja | Slaat de Chrome-downloadpolicy over |
 | Check for Windows updates? | Nee | Slaat het zoeken naar updates over |
+| Keep the PC awake on AC power? | Nee | Behoudt de energie-instellingen |
+
+Kies **Y** om in het actieve energiebeheerschema automatisch slapen door inactiviteit
+op netstroom uit te schakelen, ook na Wake-on-LAN. De timer voor sluimerstand op
+netstroom wordt op nul gezet. Het beeldscherm kan volgens zijn eigen timer uitgaan.
+Kies **O** om alleen deze instellingen toe te passen.
 
 De Discord-keuze werkt ook als je de installatie van beide appgroepen overslaat.
 De setup controleert installaties voor het uitvoerende Windows-account en voor de hele pc.
@@ -92,7 +98,7 @@ de stap overslaan.
 
 Voor vooraf ingevulde keuzes kun je `-InstallEssentialApps Yes|No`, `-InstallOptionalApps Yes|No`,
 `-InstallPowerShell7 Yes|No`, `-RemoteDesktop Yes|No`, `-PowerShellRemoting Yes|No`, `-OpenSSH Yes|No`,
-`-RemoveBundledApps Yes|No`, `-RemoveDiscord Yes|No` en `-LockChromeDownloads Yes|No`
+`-RemoveBundledApps Yes|No`, `-RemoveDiscord Yes|No`, `-LockChromeDownloads Yes|No` en `-KeepPcOnline Yes|No`
 aan init meegeven. Het bestaande `-InstallApps Yes|No`
 vult de keuze voor beide groepen in. Een expliciete keuze per groep heeft voorrang.
 Gebruik `-InstallProjectionPlayers No` om de playervragen over te slaan. Met

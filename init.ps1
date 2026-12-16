@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Bied uitschakelen van automatisch slapen op netstroom aan als Y/N/O-stap - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Selecteer voor WinRM het geregistreerde MSI-pakket van PowerShell 7.6 LTS en deel de voortgangsweergave - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Publiceer een voortgangsbalk voor de installatie van OpenSSH via DISM - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Bereid DS218-logupload voor voordat de setupvragen beginnen - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -85,6 +86,8 @@ Ask (default), Yes or No. Offers to remove Discord if installed. The question de
 Ask (default), Yes or No. Sets the mandatory Chrome Downloads folder. The question defaults to Yes.
 .PARAMETER CheckWindowsUpdates
 Ask (default), Yes or No. Searches for available Windows updates. The question defaults to No.
+.PARAMETER KeepPcOnline
+Ask (default), Yes or No. Prevents the PC from sleeping due to inactivity on AC power. The question defaults to No.
 .PARAMETER WindowsHelloPin
 Ask (default), Yes or No. Offers to open Windows Hello setup for the signed-in desktop user.
 The question defaults to No and only appears when Windows Hello is not configured.
@@ -126,7 +129,8 @@ param(
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallXibo = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallClamAV = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$LockChromeDownloads = 'Ask',
-    [ValidateSet('Ask', 'Yes', 'No')][string]$CheckWindowsUpdates = 'Ask'
+    [ValidateSet('Ask', 'Yes', 'No')][string]$CheckWindowsUpdates = 'Ask',
+    [ValidateSet('Ask', 'Yes', 'No')][string]$KeepPcOnline = 'Ask'
 )
 
 # BEGIN shared runtime (kept identical in all entry scripts).
@@ -1140,7 +1144,7 @@ function Get-JindaSetupOptions {
         [string]$InstallProjectionPlayers = 'Ask', [string]$InstallYodeck = 'Ask', [string]$InstallXibo = 'Ask',
         [string]$InstallClamAV = 'Ask', [string]$LockChromeDownloads = 'Ask', [string]$CheckWindowsUpdates = 'Ask',
         [switch]$IncludeStartup, [string]$DisableRecommendationsAndOffers = 'Ask',
-        [string]$WindowsHelloPin = 'Ask'
+        [string]$WindowsHelloPin = 'Ask', [string]$KeepPcOnline = 'Ask'
     )
     $options = [pscustomobject]@{
         OnlyStep = ''; DisableRecommendationsAndOffers = $false
@@ -1148,7 +1152,7 @@ function Get-JindaSetupOptions {
         CloseVSCodeForUpdate = $false; InstallOptionalApps = $false; InstallPowerShell7 = $false
         InstallProjectionPlayers = $false; InstallYodeck = $false; InstallXibo = $false; InstallClamAV = $false
         RemoteDesktop = $false; PowerShellRemoting = $false; OpenSSH = $false; RemoveBundledApps = $false
-        RemoveDiscord = $false; LockChromeDownloads = $false; CheckWindowsUpdates = $false
+        RemoveDiscord = $false; LockChromeDownloads = $false; CheckWindowsUpdates = $false; KeepPcOnline = $false
         OpenWin11Debloat = $false; InstallWinRMPowerShell7 = $false
         RegisterWinGet = $false; LanIPAddress = ''; LanInterfaceAlias = ''; LanPrefixLength = $null
     }
@@ -1192,6 +1196,7 @@ function Get-JindaSetupOptions {
     }
     Read-JindaSetupChoice $options LockChromeDownloads 'Restrict Chrome downloads to the Downloads folder?' -Choice $LockChromeDownloads -Default $true
     Read-JindaSetupChoice $options CheckWindowsUpdates 'Check for Windows updates?' -Choice $CheckWindowsUpdates
+    Read-JindaSetupChoice $options KeepPcOnline 'Keep the PC awake on AC power?' -Choice $KeepPcOnline
     if ($IncludeStartup -and -not $options.OnlyStep) {
         if (-not $options.OnlyStep -and (Test-JindaDesktopSession)) {
             Read-JindaSetupChoice $options OpenWin11Debloat 'Open the interactive Win11Debloat tool in a separate window?'
@@ -1413,6 +1418,7 @@ function Invoke-JindaInitialization {
         [ValidateSet('Ask', 'Yes', 'No')][string]$InstallClamAV = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$LockChromeDownloads = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$CheckWindowsUpdates = 'Ask',
+        [ValidateSet('Ask', 'Yes', 'No')][string]$KeepPcOnline = 'Ask',
         $SetupOptions
     )
 
@@ -1441,10 +1447,11 @@ function Invoke-JindaInitialization {
             RemoveDiscord = $RemoveDiscord
             LockChromeDownloads = $LockChromeDownloads
             CheckWindowsUpdates = $CheckWindowsUpdates
+            KeepPcOnline = $KeepPcOnline
             LanIPAddress = $LanIPAddress
         }
         $options = Get-JindaSetupOptions @choices
-        $openWin11Debloat = (Test-JindaDesktopSession) -and
+        $openWin11Debloat = -not $options.OnlyStep -and (Test-JindaDesktopSession) -and
             (Read-JindaYesNo -Prompt 'Open the interactive Win11Debloat tool in a separate window?')
         Resolve-JindaSetupDependencies -Options $options -RegisterWinGet $RegisterWinGet
     } else {
@@ -1457,7 +1464,8 @@ function Invoke-JindaInitialization {
     $closeVSCodeOnly = $onlyStep -eq 'CloseVSCodeForUpdate' -and $options.CloseVSCodeForUpdate
     $wingetAppsSelected = $installAppsSelected -or $options.InstallPowerShell7 -or $options.InstallClamAV
     $installSoftwareSelected = $installAppsSelected -or $options.InstallPowerShell7 -or $options.InstallClamAV -or $options.InstallYodeck -or $options.InstallXibo -or $options.OpenSSH -or $closeVSCodeOnly
-    $configureWindows = -not $onlyStep -or $options.RemoteDesktop -or $options.PowerShellRemoting -or $options.RemoveBundledApps -or $options.LockChromeDownloads
+    $configureWindows = -not $onlyStep -or $options.RemoteDesktop -or $options.PowerShellRemoting -or
+        $options.RemoveBundledApps -or $options.LockChromeDownloads -or $options.KeepPcOnline
     if ($onlyStep -and -not ($installSoftwareSelected -or $configureWindows -or $installWinRMPowerShell7 -or
         $registerExistingWinGet -or $openWin11Debloat -or $options.RemoveDiscord -or $options.CheckWindowsUpdates)) {
         Write-Host 'The selected step was skipped.'
@@ -1481,6 +1489,7 @@ function Invoke-JindaInitialization {
         'Open Win11Debloat' = $openWin11Debloat
         'Restrict Chrome downloads to the Downloads folder' = $options.LockChromeDownloads
         'Check for Windows updates' = $options.CheckWindowsUpdates
+        'Keep the PC awake on AC power' = $options.KeepPcOnline
         'Register WinGet for this Windows account' = $registerExistingWinGet
         'Repair WinGet' = ($RepairWinGet -and $wingetAppsSelected -and -not $onlyStep)
     }
@@ -1576,7 +1585,8 @@ function Invoke-JindaInitialization {
     }
 
     $configCode = 0
-    if (-not $onlyStep -or $options.RemoteDesktop -or $options.PowerShellRemoting -or $options.RemoveBundledApps -or $options.LockChromeDownloads) {
+    if (-not $onlyStep -or $options.RemoteDesktop -or $options.PowerShellRemoting -or
+        $options.RemoveBundledApps -or $options.LockChromeDownloads -or $options.KeepPcOnline) {
         Write-JindaProgress 'Jinda setup: Windows configuration' $setupTimer
         $configArguments = @('-Keyboard', $Keyboard)
         if ($onlyStep) { $configArguments += '-SelectedStepsOnly' }
@@ -1584,6 +1594,7 @@ function Invoke-JindaInitialization {
         if ($options.PowerShellRemoting) { $configArguments += '-EnableWinRM' }
         if ($options.RemoveBundledApps) { $configArguments += '-RemoveBundledApps' }
         if ($options.LockChromeDownloads) { $configArguments += '-LockChromeDownloads' }
+        if ($options.KeepPcOnline) { $configArguments += '-KeepPcOnline' }
         if ($options.RemoteDesktop -or $options.PowerShellRemoting) {
             $configArguments += @('-LanIPAddress', $options.LanIPAddress)
         }
@@ -1627,7 +1638,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.12.0 | Last modified: 2026-12-16 17:01:21 +01:00'
+    $build = 'Jinda init 1.13.0 | Last modified: 2026-12-16 17:13:46 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false

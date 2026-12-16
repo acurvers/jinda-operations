@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test dat alleen de gekozen energiestap naar de configuratie gaat - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de systeembrede WinRM-MSI, integriteitscontrole en PowerShell-worker - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de vroege DS218-voorbereiding, opgeslagen referentie en logupload bij O en fouten - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de versie en namen van falende stappen in het setuplog - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -414,6 +415,19 @@ Describe 'Initialization orchestrates the two existing scripts' {
         ($script:initLaunches[0].Arguments -join ' ') | Should Be '-Keyboard USInternational -SelectedStepsOnly -EnableWinRM -LanIPAddress 10.20.30.40 -WindowsLanguageWorker'
         Assert-MockCalled Repair-JindaWinGet -Times 0 -Exactly -Scope It
         Assert-MockCalled Write-JindaWindowsUpdateStatus -Times 0 -Exactly -Scope It
+    }
+
+    It 'passes the AC power choice to configuration without starting the software installer' {
+        Mock Get-JindaSetupOptions { [pscustomobject]@{ KeepPcOnline = $true; OnlyStep = 'KeepPcOnline' } }
+        Mock Test-JindaDesktopSession { $true }
+        Mock Read-Host { throw 'Unexpected additional prompt' }
+        Invoke-JindaInitialization -KeepPcOnline Yes | Should Be 0
+        Assert-MockCalled Get-JindaSetupOptions -Times 1 -Exactly -Scope It -ParameterFilter { $KeepPcOnline -eq 'Yes' }
+        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -eq '  Keep the PC awake on AC power: Yes' }
+        Assert-MockCalled Write-JindaWindowsUpdateStatus -Times 0 -Exactly -Scope It
+        $script:initLaunches.Count | Should Be 1
+        $script:initLaunches[0].Path | Should Match 'set-windows-english\.ps1$'
+        ($script:initLaunches[0].Arguments -join ' ') | Should Be '-Keyboard USInternational -SelectedStepsOnly -KeepPcOnline'
     }
 
     It 'runs a PowerShell-only plan without starting the Windows configuration worker' {
