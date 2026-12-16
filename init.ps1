@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Publiceer een voortgangsbalk voor de installatie van OpenSSH via DISM - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Bereid DS218-logupload voor voordat de setupvragen beginnen - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Publiceer OpenSSH-herstel via ingebouwde DISM bij een registratiefout - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Benoem de scriptuitvoering en de actieve stap in console en log - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -1452,7 +1453,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.11.0 | Last modified: 2026-12-16 16:25:41 +01:00'
+    $build = 'Jinda init 1.11.1 | Last modified: 2026-12-16 16:45:05 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false

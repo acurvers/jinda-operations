@@ -3,6 +3,7 @@
 # Laatste wijziging: 2026-12-16
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de DISM-voortgang bij stilte en percentages, plus fout- en herstartcodes - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de DISM-uitwijkroute, gedeeltelijke installatie en herstartmelding - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de consolemelding op de falende OpenSSH-capabilitycheck - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-15 - Test het WireGuard-subnet in Heesch en Oss en LAN-toegang elders - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -17,6 +18,31 @@ Describe 'PowerShell SSH subsystem configuration' {
         $updated = Get-JindaSshSubsystemConfig ("Subsystem powershell old.exe`r`n" + $rest) $exe
         $updated | Should Be ("Subsystem powershell $exe -sshs`r`n" + $rest)
         (Get-JindaSshSubsystemConfig $updated $exe) | Should Be $updated
+    }
+}
+
+Describe 'DISM installation progress' {
+    It 'shows elapsed time during silence and uses the reported percent when it arrives' {
+        $script:progressLines = [Collections.Generic.List[string]]::new()
+        Mock Write-Host { $script:progressLines.Add([string]$Object) }
+        $child = {
+            Start-Sleep -Milliseconds 5300
+            [Console]::Write('[=======42.6%               ]' + [char]13)
+            [Console]::WriteLine('Installing capability')
+            [Console]::Error.WriteLine('DISM diagnostic output')
+            Start-Sleep -Milliseconds 1100
+            exit 3010
+        }
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child.ToString()))
+        $shell = (Get-Process -Id $PID).Path
+        $result = Invoke-JindaDismInstallWithProgress -Executable $shell -Arguments @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) -Activity 'Install OpenSSH Server'
+
+        $console = $script:progressLines -join [Environment]::NewLine
+        $console | Should Match '\[PROGRESS\] Install OpenSSH Server \[[>-]+\] working \| 00:00:0[5-9] elapsed'
+        $console | Should Match '\[========------------\] 42% \| \d\d:\d\d:\d\d elapsed'
+        $result.ExitCode | Should Be 3010
+        ($result.Output -join ' ') | Should Match 'Installing capability'
+        ($result.Output -join ' ') | Should Match 'DISM diagnostic output'
     }
 }
 
@@ -68,6 +94,10 @@ Describe 'Windows OpenSSH installation and local subnet access' {
         }
         Mock Join-Path { 'Invoke-JindaTestDism' } -ParameterFilter { $ChildPath -like '*\dism.exe' }
         Mock Test-Path { $true } -ParameterFilter { $LiteralPath -eq 'Invoke-JindaTestDism' }
+        Mock Invoke-JindaDismInstallWithProgress {
+            $output = @(& $Executable @Arguments)
+            [pscustomobject]@{ ExitCode = $global:LASTEXITCODE; Output = $output; Elapsed = '00:00:03' }
+        }
         Mock Get-NetFirewallRule { [pscustomobject]@{ Name = 'OpenSSH-Server-In-TCP' } }
         Mock Get-NetFirewallRule { $script:sshRule } -ParameterFilter { $PolicyStore -eq 'ActiveStore' }
         Mock Get-NetFirewallAddressFilter {
@@ -160,6 +190,16 @@ Describe 'Windows OpenSSH installation and local subnet access' {
         $script:sshDismExitCode = 87
         { Install-JindaOpenSSH } | Should Throw 'dism.exe /Get-CapabilityInfo failed'
         $script:sshDismCalls.Count | Should Be 1
+        Assert-MockCalled Set-NetFirewallRule -Times 0 -Exactly -Scope It
+        Assert-MockCalled Start-Service -Times 0 -Exactly -Scope It
+    }
+
+    It 'reports a failed DISM install without starting sshd' {
+        Mock Get-WindowsCapability { throw 'Class not registered' }
+        Mock Invoke-JindaDismInstallWithProgress {
+            [pscustomobject]@{ ExitCode = 87; Output = @('DISM install diagnostics'); Elapsed = '00:00:03' }
+        }
+        { Install-JindaOpenSSH } | Should Throw 'dism.exe /Add-Capability failed'
         Assert-MockCalled Set-NetFirewallRule -Times 0 -Exactly -Scope It
         Assert-MockCalled Start-Service -Times 0 -Exactly -Scope It
     }

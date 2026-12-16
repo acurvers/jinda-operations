@@ -4,6 +4,7 @@
 # Laatste wijziging: 2026-12-16
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Toon live DISM-voortgang en verstreken tijd bij de installatie van OpenSSH - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Laat DISM.exe de OpenSSH-capabilities overnemen bij een PowerShell-registratiefout - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Benoem de scriptuitvoering en de actieve stap in console en log - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Beperk softwarewijzigingen tot de gekozen stap in init.ps1 - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -670,6 +671,74 @@ function Enable-JindaSshPowerShell {
     }
 }
 
+function Invoke-JindaDismInstallWithProgress {
+    param([string]$Executable, [string[]]$Arguments, [string]$Activity)
+
+    $startInfo = [Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $Executable
+    $startInfo.Arguments = ($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    try {
+        if (-not $process.Start()) { throw "Could not start $Executable." }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        $output = [Collections.Generic.List[string]]::new()
+        $readError = $process.StandardError.ReadToEndAsync()
+        $readLine = $process.StandardOutput.ReadLineAsync()
+        $percent = $null
+        $lastPercent = $null
+        $lastReported = -5
+        $barWidth = 20
+
+        while ($readLine -or -not $process.HasExited) {
+            if (-not $readLine) {
+                $null = $process.WaitForExit(250)
+            } elseif ($readLine.Wait(250)) {
+                $line = $readLine.Result
+                if ($null -eq $line) {
+                    $readLine = $null
+                } else {
+                    if ($line -match '\[[= \t]*(\d{1,3})(?:[.,]\d+)?%[= \t]*\]' -and [int]$Matches[1] -le 100) {
+                        $percent = [int]$Matches[1]
+                    } else {
+                        $output.Add($line)
+                    }
+                    $readLine = $process.StandardOutput.ReadLineAsync()
+                }
+            }
+
+            $seconds = [int][Math]::Floor($timer.Elapsed.TotalSeconds)
+            if ($seconds -ge ($lastReported + 5) -or ($percent -ne $lastPercent -and $seconds -gt $lastReported)) {
+                if ($null -eq $percent) {
+                    $position = [int][Math]::Floor($seconds / 5) % $barWidth
+                    $bar = ('-' * $position) + '>' + ('-' * ($barWidth - $position - 1))
+                    $status = 'working'
+                } else {
+                    $filled = [int][Math]::Floor($percent * $barWidth / 100)
+                    $bar = ('=' * $filled) + ('-' * ($barWidth - $filled))
+                    $status = "$percent%"
+                }
+                # The setup launcher captures child output, so print progress as console and log lines.
+                Write-Host "[PROGRESS] $Activity [$bar] $status | $($timer.Elapsed.ToString('hh\:mm\:ss')) elapsed"
+                $lastReported = $seconds
+                $lastPercent = $percent
+            }
+        }
+
+        $errors = $readError.GetAwaiter().GetResult()
+        if ($errors) { $output.Add($errors.TrimEnd()) }
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            Output = $output.ToArray()
+            Elapsed = $timer.Elapsed.ToString('hh\:mm\:ss')
+        }
+    } finally { $process.Dispose() }
+}
+
 function Invoke-JindaDismOpenSSHCapability {
     param([string]$Name, [switch]$Add)
 
@@ -680,16 +749,26 @@ function Invoke-JindaDismOpenSSHCapability {
     $arguments = @('/Online', '/English', '/NoRestart', $operation, "/CapabilityName:$Name")
     Write-Host "[START] OpenSSH: dism.exe $($arguments -join ' ')"
 
-    $PSNativeCommandUseErrorActionPreference = $false
-    $ErrorActionPreference = 'Continue'
-    $global:LASTEXITCODE = $null
-    $output = @(& $dism @arguments 2>&1)
-    $code = $global:LASTEXITCODE
+    if ($Add) {
+        $component = if ($Name -like 'OpenSSH.Server*') { 'OpenSSH Server' } else { 'OpenSSH Client' }
+        $run = Invoke-JindaDismInstallWithProgress -Executable $dism -Arguments $arguments -Activity "Install $component"
+        $output = $run.Output
+        $code = $run.ExitCode
+    } else {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $ErrorActionPreference = 'Continue'
+        $global:LASTEXITCODE = $null
+        $output = @(& $dism @arguments 2>&1)
+        $code = $global:LASTEXITCODE
+    }
     if ($code -ne 0 -and -not ($Add -and $code -eq 3010)) {
         $output | Out-Host
         throw "OpenSSH: dism.exe $operation failed for $Name (exit code $code). See %WINDIR%\Logs\DISM\dism.log."
     }
-    if ($Add) { return [pscustomobject]@{ RestartNeeded = $code -eq 3010 } }
+    if ($Add) {
+        Write-Host "[DONE] DISM finished installing $component in $($run.Elapsed) (exit code $code)."
+        return [pscustomobject]@{ RestartNeeded = $code -eq 3010 }
+    }
     if (($output -join "`n") -notmatch '(?im)^[ \t]*State[ \t]*:[ \t]*(\S[^\r\n]*)') {
         $output | Out-Host
         throw "OpenSSH: dism.exe did not report the state of $Name."
