@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Gebruik de DS218-share JindaLogs als standaard - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Exporteer setup-transcripts optioneel naar een NAS-share - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Bied systeembrede PowerShell 7 aan voor WinRM - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Voeg zes privacykeuzes voor het huidige profiel toe - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -23,7 +24,7 @@ after the optional software installation.
 .PARAMETER Keyboard
 USInternational (default) or US.
 .PARAMETER LogShare
-Optional existing UNC folder for copies of setup logs. Defaults to JINDA_LOG_SHARE.
+Existing UNC folder for copies of setup logs. Defaults to JindaLogs on the DS218 over Tailscale. JINDA_LOG_SHARE can override it.
 Uses the Windows account's existing SMB access and keeps the local transcript.
 .PARAMETER RepairWinGet
 Repairs WinGet using Microsoft.WinGet.Client and checks its source before installing
@@ -80,7 +81,7 @@ param(
     [ValidateSet('US', 'USInternational')]
     [string]$Keyboard = 'USInternational',
     [switch]$RepairWinGet,
-    [string]$LogShare = $env:JINDA_LOG_SHARE,
+    [string]$LogShare = $(if ($env:JINDA_LOG_SHARE) { $env:JINDA_LOG_SHARE } else { '\\a-curvers-ds218.tail2782e6.ts.net\JindaLogs' }),
     [ValidateSet('Ask', 'Yes', 'No')][string]$RegisterWinGet = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallApps = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$RemoteDesktop = 'Ask',
@@ -914,7 +915,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             Start-Transcript -LiteralPath $startupLog -ErrorAction Stop | Out-Null
             $startupTranscript = $true
         }
-        if (-not $RuntimeReady) { Write-Host "Jinda init 1.4.0 | Last modified: 2026-12-16 11:17:47 +01:00" }
+        if (-not $RuntimeReady) { Write-Host "Jinda init 1.4.1 | Last modified: 2026-12-16 11:20:55 +01:00" }
         if (-not $RuntimeReady -and -not $WhatIfPreference -and
             (Read-JindaYesNo -Prompt 'Turn off the six Windows Recommendations & offers settings for the current user?' -Choice $DisableRecommendationsAndOffers)) {
             Disable-JindaRecommendationsAndOffers
