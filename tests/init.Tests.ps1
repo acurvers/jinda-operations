@@ -1,10 +1,11 @@
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-15
+# Laatste wijziging: 2026-12-16
 # Doel: De Windows-setup en doorgifte van opties aan installatiescripts offline testen.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Verwijder Discord in de oorspronkelijke gebruikerssessie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-15 - Test de doorgifte van de optionele PowerShell 7-installatie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-09 - Test doorgifte van de VS Code-keuze aan het installatiescript - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # 2026-12-09 - Test voorwaardelijke WinGet-registratie en doorgaan na Nee - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
@@ -570,8 +571,22 @@ Describe 'Initialization entry point forwards the repair switch' {
         Mock New-Item {}
         Mock Start-Transcript {}
         Mock Stop-Transcript {}
+        $script:discordInstalledForEntryTest = $false
+        $script:discordRemovedBeforeElevation = $false
+        Mock Test-JindaDiscordInstalled { $script:discordInstalledForEntryTest }
         Mock Invoke-JindaInitialization { 0 }
         Mock Invoke-JindaWindowsHelloPinSetup {}
+    }
+
+    It 'removes per-user Discord before requesting elevation' {
+        Mock Test-JindaAdministrator { $false }
+        $script:discordInstalledForEntryTest = $true
+        Mock Uninstall-JindaDiscord { $script:discordRemovedBeforeElevation = $true }
+        Mock Invoke-JindaChildProcess { if (-not $script:discordRemovedBeforeElevation) { throw 'Discord removal ran too late' }; 0 }
+        $RemoveDiscord = 'Yes'
+        & $script:initEntry
+        Assert-MockCalled Uninstall-JindaDiscord -Times 1 -Exactly -Scope It -ParameterFilter { $Scope -eq 'user' }
+        Assert-MockCalled Invoke-JindaChildProcess -Times 1 -Exactly -Scope It
     }
 
     It 'keeps the switch through an administrator relaunch' {

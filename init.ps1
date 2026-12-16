@@ -1,11 +1,12 @@
 #Requires -Version 5.1
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-15
+# Laatste wijziging: 2026-12-16
 # Doel: Jinda-installatie en optionele Windows-configuratie starten.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Verwijder Discord in de oorspronkelijke gebruikerssessie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-15 - Maak de installatie van PowerShell 7 een aparte keuze - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-09 - Voeg de keuze toe om VS Code voor een update te sluiten - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # 2026-12-09 - Vraag zo nodig om WinGet-registratie voor het uitvoerende account - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
@@ -420,11 +421,14 @@ function Select-JindaLanAddress {
 }
 
 function Test-JindaDiscordInstalled {
+    param([ValidateSet('user', 'machine')][string]$Scope = 'machine')
     $uninstallPaths = @(
-        'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
         'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
         'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
     )
+    if ($Scope -eq 'user') {
+        $uninstallPaths = @('HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*')
+    }
     $discord = Get-ItemProperty -Path $uninstallPaths -ErrorAction SilentlyContinue | Where-Object {
         $_.DisplayName -eq 'Discord' -and $_.Publisher -match '^Discord(?:,? Inc\.?)?$'
     } | Select-Object -First 1
@@ -432,7 +436,8 @@ function Test-JindaDiscordInstalled {
 }
 
 function Uninstall-JindaDiscord {
-    if (-not (Test-JindaDiscordInstalled)) {
+    param([ValidateSet('user', 'machine')][string]$Scope = 'machine')
+    if (-not (Test-JindaDiscordInstalled -Scope $Scope)) {
         Write-Host 'Discord is already absent.'
         return
     }
@@ -442,13 +447,13 @@ function Uninstall-JindaDiscord {
 
     Write-Host 'Uninstalling Discord using WinGet...'
     $PSNativeCommandUseErrorActionPreference = $false
-    & $winget.Source uninstall --name Discord --exact --source winget --silent --accept-source-agreements --disable-interactivity | Out-Host
+    & $winget.Source uninstall --id Discord.Discord --exact --scope $Scope --source winget --silent --accept-source-agreements --disable-interactivity | Out-Host
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) {
         $exitCodeHex = '{0:X8}' -f ($exitCode -band 0xFFFFFFFFL)
         throw "Discord: WinGet uninstall failed (exit code $exitCode / 0x$exitCodeHex)."
     }
-    if (Test-JindaDiscordInstalled) { throw 'Discord is still registered as installed after WinGet returned success.' }
+    if (Test-JindaDiscordInstalled -Scope $Scope) { throw 'Discord is still registered as installed after WinGet returned success.' }
     Write-Host 'Discord was uninstalled.'
 }
 
@@ -788,6 +793,16 @@ function Invoke-JindaInitialization {
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
     try {
+        if (-not $RuntimeReady) { Write-Host "Jinda init 1.1.0 | Last modified: 2026-12-16 10:50:33 +01:00" }
+        if (-not $RuntimeReady -and -not $WhatIfPreference -and $RemoveDiscord -ne 'No' -and
+            (Test-JindaDiscordInstalled -Scope user)) {
+            if (Read-JindaYesNo -Prompt 'Uninstall Discord for the current Windows user?' -Choice $RemoveDiscord) {
+                Uninstall-JindaDiscord -Scope user
+                $RemoveDiscord = 'Yes'
+            } else {
+                $RemoveDiscord = 'No'
+            }
+        }
         # Keep PIN enrollment in the original desktop user's context before any UAC relaunch.
         if (-not $RuntimeReady) {
             $pinSetupStatus = Invoke-JindaWindowsHelloPinSetup -Choice $WindowsHelloPin -WhatIf:$WhatIfPreference

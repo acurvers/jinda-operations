@@ -1,10 +1,11 @@
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-11-04
-# Laatste wijziging: 2026-12-15
+# Laatste wijziging: 2026-12-16
 # Doel: Opties en prompts voor de Windows-installatie testen.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Verwijder Discord in de oorspronkelijke gebruikerssessie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-15 - Test de onafhankelijke PowerShell 7-keuze en standaardwaarde - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-09 - Test de keuze voor het sluiten van VS Code - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'init.ps1')
@@ -257,7 +258,7 @@ Describe 'Discord desktop removal' {
         Uninstall-JindaDiscord
 
         ($script:discordWinGetArguments -join ' ') |
-            Should Be 'uninstall --name Discord --exact --source winget --silent --accept-source-agreements --disable-interactivity'
+            Should Be 'uninstall --id Discord.Discord --exact --scope machine --source winget --silent --accept-source-agreements --disable-interactivity'
         Assert-MockCalled Test-JindaDiscordInstalled -Times 2 -Exactly -Scope It
         Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -eq 'Discord was uninstalled.' }
     }
