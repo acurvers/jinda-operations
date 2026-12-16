@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de versie en namen van falende stappen in het setuplog - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de eindrapportage van remote toegang, luisteradressen en regelfilters - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de beveiligde apparaatreferentie en upload zonder credentialprompt - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de O-keuzes, afhankelijkheden en het meenemen van het plan bij UAC - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -547,6 +548,12 @@ Describe 'Initialization orchestrates the two existing scripts' {
     It 'reports configuration failure instead of reporting success' {
         $script:initExitCodes = @(0, 1)
         { Invoke-JindaInitialization } | Should Throw 'Windows configuration failed'
+        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Object -eq '[START] Run Windows configuration (set-windows-english.ps1)'
+        }
+        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Object -eq '[FAILED] Run Windows configuration (set-windows-english.ps1): Windows configuration failed (exit code 1).'
+        }
     }
 
     It 'never installs when the configuration script is missing from the package' {
@@ -728,9 +735,12 @@ Describe 'Initialization collects the plan before changing the desktop and prese
 
     It 'rehydrates the plan after relaunch without asking or repeating desktop work' {
         Mock Test-JindaAdministrator { $true }
+        Mock Write-Host {}
         $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($script:entryPlan | ConvertTo-Json -Compress)))
         & $script:initEntry -RuntimeReady -SetupPlan $encoded -RepairWinGet -Keyboard US -WindowsHelloStatus 'Settings opened'
         ($script:entryEvents -join ',') | Should Be 'transcript,summary'
+        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -like 'Jinda init * | Last modified: *' }
+        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -like '[[]START] init.ps1 | PowerShell * | administrator' }
         Assert-MockCalled Invoke-JindaInitialization -Times 1 -Exactly -Scope It -ParameterFilter {
             $SetupOptions.InstallTailscale -and $SetupOptions.LanIPAddress -eq '10.20.30.40' -and
             $Keyboard -eq 'US' -and $RepairWinGet -and $WindowsHelloStatus -eq 'Settings opened'

@@ -1,8 +1,9 @@
 # Auteur oorspronkelijke versie: Onbekend
 # Datum aanmaak: 2026-11-08
-# Laatste wijziging: 2026-12-15
+# Laatste wijziging: 2026-12-16
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de consolemelding op de falende OpenSSH-capabilitycheck - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-15 - Test het WireGuard-subnet in Heesch en Oss en LAN-toegang elders - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-11-26 - Codex (AI): PowerShell via OpenSSH - Onderzoek WiFi- en routerproblemen - codex://threads/01a1b634-cd12-7cb3-b767-b3fee1874916
 # Doel: Offline verificatie van de Windows OpenSSH-setup.
@@ -87,6 +88,20 @@ Describe 'Windows OpenSSH installation and local subnet access' {
         Assert-MockCalled Get-NetFirewallRule -Times 1 -Exactly -Scope It -ParameterFilter {
             $PolicyStore -eq 'ActiveStore' -and $Name -eq 'OpenSSH-Server-In-TCP'
         }
+    }
+
+    It 'names the exact capability query that failed and stops before installing or starting SSH' {
+        Mock Write-Host {}
+        Mock Get-WindowsCapability { throw 'Klasse is niet geregistreerd' }
+        { Install-JindaOpenSSH } | Should Throw 'Klasse is niet geregistreerd'
+        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Object -eq '[START] OpenSSH: Get-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0'
+        }
+        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Object -eq '[FAILED] OpenSSH: Get-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0: Klasse is niet geregistreerd'
+        }
+        Assert-MockCalled Add-WindowsCapability -Times 0 -Exactly -Scope It
+        Assert-MockCalled Start-Service -Times 0 -Exactly -Scope It
     }
 
     It 'warns when the IPv4 listener on TCP 22 belongs to a different process' {

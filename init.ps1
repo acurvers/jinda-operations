@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Benoem de scriptuitvoering en de actieve stap in console en log - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Toon achteraf de RDP-, SSH- en WinRM-status en de beheerde inkomende regels - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Lees de NAS-uploadreferentie uit beveiligde apparaatopslag zonder setupvraag - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Laat O uitsluitend de gekozen installatiestap uitvoeren - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -187,6 +188,18 @@ function Get-JindaCurrentPowerShell {
     return (Get-Process -Id $PID).Path
 }
 
+function Invoke-JindaStep {
+    param([string]$StepLabel, [scriptblock]$Work)
+
+    $stepStatus = if ($WhatIfPreference) { 'PLAN' } else { 'START' }
+    Write-Host "[$stepStatus] $StepLabel"
+    try { & $Work }
+    catch {
+        Write-Host "[FAILED] ${StepLabel}: $($_.Exception.Message)" -ForegroundColor Red
+        throw
+    }
+}
+
 function Invoke-JindaChildProcess {
     param(
         [string]$Executable,
@@ -198,6 +211,8 @@ function Invoke-JindaChildProcess {
     $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass')
     if ($NonInteractive) { $arguments += '-NonInteractive' }
     $arguments += @('-File', $ScriptPath) + $ScriptArguments
+    $mode = if ($Elevate) { 'administrator via UAC' } elseif ($NonInteractive) { 'non-interactive' } else { 'same console' }
+    Write-Host ('[START] Launch {0} using "{1}" ({2})' -f (Split-Path -Leaf $ScriptPath), $Executable, $mode)
     if ($Elevate) {
         # Start-Process joins its arguments, so explicitly quote paths and values.
         if (@($arguments | Where-Object { $_ -match '["\r\n]' }).Count) {
@@ -351,7 +366,6 @@ function Invoke-JindaManagedScript {
     $administrator = Test-JindaAdministrator
     if (-not $administrator -or (Get-JindaCurrentPowerShell) -ne $executable) {
         if ($RuntimeReady) { throw 'The relaunched process does not have the required administrator privileges or PowerShell version.' }
-        Write-Host "Starting with administrator privileges using $executable"
         return Invoke-JindaChildProcess -Executable $executable -ScriptPath $ScriptPath -ScriptArguments ($ScriptArguments + @('-RuntimeReady')) -Elevate:(-not $administrator)
     }
     $transcriptStarted = $false
@@ -364,7 +378,8 @@ function Invoke-JindaManagedScript {
         $null = Start-Transcript -LiteralPath $logPath -Force
         $transcriptStarted = $true
         Write-Host "Log file: $logPath"
-        Write-Host "PowerShell $($PSVersionTable.PSVersion); administrator privileges active."
+        Write-Host ('[START] {0} | PowerShell {1} ({2}) | administrator' -f
+            (Split-Path -Leaf $ScriptPath), $PSVersionTable.PSVersion, $PSVersionTable.PSEdition)
         return (& $Work)
     }
     catch {
@@ -1185,7 +1200,7 @@ function Invoke-JindaInitialization {
     $ErrorActionPreference = 'Stop'
     if (-not $PSCmdlet.ShouldProcess('This PC', 'Install Jinda software and configure Windows')) { return 0 }
 
-    Write-JindaWindowsVersion
+    Invoke-JindaStep 'Read the Windows version' { Write-JindaWindowsVersion }
 
     $options = $SetupOptions
     if (-not $options) {
@@ -1291,6 +1306,7 @@ function Invoke-JindaInitialization {
 
     $tailscaleCode = 0
     if ($configureUploadTailscale) {
+        Write-Host '[START] Set up Tailscale for DS218 log uploads'
         try { $tailscaleCode = Initialize-JindaUploadTailscale }
         catch {
             if ($onlyStep) { throw }
@@ -1298,12 +1314,15 @@ function Invoke-JindaInitialization {
         }
     }
 
-    if ($registerExistingWinGet -and (-not $SetupOptions -or (Test-JindaWinGetRegistrationNeeded))) { Register-JindaExistingWinGet }
-    if ($options.RemoveDiscord) { Uninstall-JindaDiscord }
-    if ($RepairWinGet -and $wingetAppsSelected -and -not $onlyStep) { Repair-JindaWinGet }
+    if ($registerExistingWinGet -and (-not $SetupOptions -or (Test-JindaWinGetRegistrationNeeded))) {
+        Invoke-JindaStep 'Register WinGet for the current Windows account' { Register-JindaExistingWinGet }
+    }
+    if ($options.RemoveDiscord) { Invoke-JindaStep 'Uninstall Discord' { Uninstall-JindaDiscord } }
+    if ($RepairWinGet -and $wingetAppsSelected -and -not $onlyStep) { Invoke-JindaStep 'Repair WinGet' { Repair-JindaWinGet } }
 
     $winrmPowerShellCode = 0
     if ($installWinRMPowerShell7) {
+        Write-Host '[START] Install system-wide PowerShell 7 for WinRM'
         try {
             $winrmPowerShellCode = Install-JindaWinRMPowerShell7
             if ($options.PowerShellRemoting -and ($winrmPowerShellCode -eq 3010 -or -not (Test-JindaSystemPowerShell7))) {
@@ -1337,19 +1356,22 @@ function Invoke-JindaInitialization {
         if ($options.CloseVSCodeForUpdate) { $installArguments += '-CloseVSCodeForUpdate' }
         if ($closeVSCodeOnly) { $installArguments += '-CloseVSCodeForUpdateOnly' }
         if ($onlyStep) { $installArguments += '-SelectedStepsOnly' }
-        Write-Host 'Running the selected software steps.'
-        $installCode = Invoke-JindaChildProcess -Executable (Get-JindaPowerShell) -ScriptPath $install -ScriptArguments $installArguments -NonInteractive
-        if ($installCode -notin @(0, 3010)) { throw "Software installation failed (exit code $installCode). Configuration has not started." }
+        $installCode = Invoke-JindaStep 'Run software installation (install-software.ps1)' {
+            $code = Invoke-JindaChildProcess -Executable (Get-JindaPowerShell) -ScriptPath $install -ScriptArguments $installArguments -NonInteractive
+            if ($code -notin @(0, 3010)) { throw "Software installation failed (exit code $code). Configuration has not started." }
+            $code
+        }
     }
     elseif (-not $onlyStep -and -not $wingetAppsSelected) { Write-Host 'Software installation and any WinGet repair have been skipped as requested.' }
 
     # Let software installation and the optional bundled-app removal finish before Win11Debloat can modify apps.
-    if ($openWin11Debloat -and -not $options.RemoveBundledApps) { Start-JindaWin11Debloat }
+    if ($openWin11Debloat -and -not $options.RemoveBundledApps) {
+        Invoke-JindaStep 'Open Win11Debloat in a separate window' { Start-JindaWin11Debloat }
+    }
 
     $configCode = 0
     if (-not $onlyStep -or $options.RemoteDesktop -or $options.PowerShellRemoting -or $options.RemoveBundledApps -or $options.LockChromeDownloads) {
         # PowerShell may have just been installed or upgraded; select it again.
-        Write-Host 'Configuring Windows.'
         $configArguments = @('-Keyboard', $Keyboard)
         if ($onlyStep) { $configArguments += '-SelectedStepsOnly' }
         if ($options.RemoteDesktop) { $configArguments += '-EnableRemoteDesktop' }
@@ -1359,14 +1381,20 @@ function Invoke-JindaInitialization {
         if ($options.RemoteDesktop -or $options.PowerShellRemoting) {
             $configArguments += @('-LanIPAddress', $options.LanIPAddress)
         }
-        $configCode = Invoke-JindaChildProcess -Executable (Get-JindaPowerShell) -ScriptPath $config -ScriptArguments $configArguments -NonInteractive
-        if ($configCode -notin @(0, 3010)) { throw "Windows configuration failed (exit code $configCode)." }
+        $configCode = Invoke-JindaStep 'Run Windows configuration (set-windows-english.ps1)' {
+            $code = Invoke-JindaChildProcess -Executable (Get-JindaPowerShell) -ScriptPath $config -ScriptArguments $configArguments -NonInteractive
+            if ($code -notin @(0, 3010)) { throw "Windows configuration failed (exit code $code)." }
+            $code
+        }
     }
-    if ($openWin11Debloat -and $options.RemoveBundledApps) { Start-JindaWin11Debloat }
+    if ($openWin11Debloat -and $options.RemoveBundledApps) {
+        Invoke-JindaStep 'Open Win11Debloat in a separate window' { Start-JindaWin11Debloat }
+    }
 
     Write-Host ''
     if (-not $onlyStep -or $options.CheckWindowsUpdates) {
-        Write-JindaWindowsUpdateStatus -CheckForUpdates:$options.CheckWindowsUpdates
+        $updateStep = if ($options.CheckWindowsUpdates) { 'Check Windows Update' } else { 'Read Windows Update status' }
+        Invoke-JindaStep $updateStep { Write-JindaWindowsUpdateStatus -CheckForUpdates:$options.CheckWindowsUpdates }
     }
     if (-not $onlyStep) {
         Write-Host ''
@@ -1383,13 +1411,17 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
+    $build = 'Jinda init 1.10.0 | Last modified: 2026-12-16 16:13:00 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $options = $null
     $exitCode = 1
     $userOnlySteps = @('DisableRecommendationsAndOffers', 'RemoveUserDiscord', 'WindowsHelloPin')
     try {
-        if (-not $RuntimeReady) { Write-Host "Jinda init 1.9.0 | Last modified: 2026-12-16 16:06:03 +01:00" }
+        if (-not $RuntimeReady) {
+            Write-Host $build
+            Write-Host "[START] init.ps1 | PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition)) | setup entry"
+        }
         if ($WhatIfPreference) {
             $exitCode = Invoke-JindaInitialization -WhatIf
         } elseif (-not $RuntimeReady) {
@@ -1397,26 +1429,35 @@ if ($MyInvocation.InvocationName -ne '.') {
             foreach ($name in (Get-Command Get-JindaSetupOptions).Parameters.Keys) {
                 if ($PSBoundParameters.ContainsKey($name)) { $choiceArguments[$name] = $PSBoundParameters[$name] }
             }
-            $options = Get-JindaSetupOptions @choiceArguments -IncludeStartup
-            Resolve-JindaSetupDependencies -Options $options -RegisterWinGet $RegisterWinGet -AllowOnly
-            Set-JindaSetupLan -Options $options -Address $LanIPAddress
+            $options = Invoke-JindaStep 'Collect setup choices' { Get-JindaSetupOptions @choiceArguments -IncludeStartup }
+            Invoke-JindaStep 'Check prerequisites for the selected steps' {
+                Resolve-JindaSetupDependencies -Options $options -RegisterWinGet $RegisterWinGet -AllowOnly
+            }
+            Invoke-JindaStep 'Check LAN selection for remote access' { Set-JindaSetupLan -Options $options -Address $LanIPAddress }
             try {
                 $startupFolder = Join-Path $env:LOCALAPPDATA 'JindaOperations\Logs'
                 New-Item -ItemType Directory -Path $startupFolder -Force -ErrorAction Stop | Out-Null
                 $startupLog = Join-Path $startupFolder ("init-startup-{0}-{1}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $PID)
                 Start-Transcript -LiteralPath $startupLog -ErrorAction Stop | Out-Null
                 $startupTranscript = $true
+                Write-Host $build
             } catch {
                 $startupLog = $null
                 Write-Warning "Could not start the pre-UAC log: $($_.Exception.Message)"
             }
             try {
-                if ($options.DisableRecommendationsAndOffers) { Disable-JindaRecommendationsAndOffers }
-                if ($options.RemoveUserDiscord) {
-                    if ($options.RegisterWinGet -and (Test-JindaWinGetRegistrationNeeded)) { Register-JindaExistingWinGet }
-                    Uninstall-JindaDiscord -Scope user
+                if ($options.DisableRecommendationsAndOffers) {
+                    Invoke-JindaStep 'Turn off Windows recommendations and offers for the current user' { Disable-JindaRecommendationsAndOffers }
                 }
-                if ($options.WindowsHelloPin) { $WindowsHelloStatus = Invoke-JindaWindowsHelloPinSetup -Choice Yes }
+                if ($options.RemoveUserDiscord) {
+                    if ($options.RegisterWinGet -and (Test-JindaWinGetRegistrationNeeded)) {
+                        Invoke-JindaStep 'Register WinGet for the current Windows account' { Register-JindaExistingWinGet }
+                    }
+                    Invoke-JindaStep 'Uninstall Discord for the current user' { Uninstall-JindaDiscord -Scope user }
+                }
+                if ($options.WindowsHelloPin) {
+                    $WindowsHelloStatus = Invoke-JindaStep 'Open Windows Hello PIN setup' { Invoke-JindaWindowsHelloPinSetup -Choice Yes }
+                }
             } finally {
                 if ($options.OnlyStep -in $userOnlySteps) { Write-JindaRemoteAccessSummary }
             }
@@ -1438,6 +1479,7 @@ if ($MyInvocation.InvocationName -ne '.') {
                 if ($RepairWinGet -and -not $options.OnlyStep) { $scriptArguments += '-RepairWinGet' }
                 if ($SshPublicKey -and (-not $options.OnlyStep -or $options.OpenSSH)) { $scriptArguments += @('-SshPublicKey', $SshPublicKey) }
                 $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -LocalLogOnly:([bool]$options.OnlyStep) -Work {
+                    Write-Host $build
                     try {
                         Invoke-JindaInitialization -Keyboard $Keyboard -RepairWinGet:$RepairWinGet -SshPublicKey $SshPublicKey -WindowsHelloStatus $WindowsHelloStatus -SetupOptions $options
                     } finally { Write-JindaRemoteAccessSummary }

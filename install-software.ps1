@@ -4,6 +4,7 @@
 # Laatste wijziging: 2026-12-16
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Benoem de scriptuitvoering en de actieve stap in console en log - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Beperk softwarewijzigingen tot de gekozen stap in init.ps1 - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-15 - Sta het WireGuard-subnet toe voor salon-SSH en maak PowerShell 7 optioneel - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-09 - Codex (AI): Installeer stabiele PowerShell via WinGet als MSIX - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
@@ -130,6 +131,18 @@ function Get-JindaCurrentPowerShell {
     return (Get-Process -Id $PID).Path
 }
 
+function Invoke-JindaStep {
+    param([string]$StepLabel, [scriptblock]$Work)
+
+    $stepStatus = if ($WhatIfPreference) { 'PLAN' } else { 'START' }
+    Write-Host "[$stepStatus] $StepLabel"
+    try { & $Work }
+    catch {
+        Write-Host "[FAILED] ${StepLabel}: $($_.Exception.Message)" -ForegroundColor Red
+        throw
+    }
+}
+
 function Invoke-JindaChildProcess {
     param(
         [string]$Executable,
@@ -141,6 +154,8 @@ function Invoke-JindaChildProcess {
     $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass')
     if ($NonInteractive) { $arguments += '-NonInteractive' }
     $arguments += @('-File', $ScriptPath) + $ScriptArguments
+    $mode = if ($Elevate) { 'administrator via UAC' } elseif ($NonInteractive) { 'non-interactive' } else { 'same console' }
+    Write-Host ('[START] Launch {0} using "{1}" ({2})' -f (Split-Path -Leaf $ScriptPath), $Executable, $mode)
     if ($Elevate) {
         # Start-Process joins its arguments, so explicitly quote paths and values.
         if (@($arguments | Where-Object { $_ -match '["\r\n]' }).Count) {
@@ -176,7 +191,6 @@ function Invoke-JindaManagedScript {
     $administrator = Test-JindaAdministrator
     if (-not $administrator -or (Get-JindaCurrentPowerShell) -ne $executable) {
         if ($RuntimeReady) { throw 'The relaunched process does not have the required administrator privileges or PowerShell version.' }
-        Write-Host "Starting with administrator privileges using $executable"
         return Invoke-JindaChildProcess -Executable $executable -ScriptPath $ScriptPath -ScriptArguments ($ScriptArguments + @('-RuntimeReady')) -Elevate:(-not $administrator)
     }
     $transcriptStarted = $false
@@ -189,7 +203,8 @@ function Invoke-JindaManagedScript {
         $null = Start-Transcript -LiteralPath $logPath -Force
         $transcriptStarted = $true
         Write-Host "Log file: $logPath"
-        Write-Host "PowerShell $($PSVersionTable.PSVersion); administrator privileges active."
+        Write-Host ('[START] {0} | PowerShell {1} ({2}) | administrator' -f
+            (Split-Path -Leaf $ScriptPath), $PSVersionTable.PSVersion, $PSVersionTable.PSEdition)
         return (& $Work)
     }
     catch {
@@ -662,10 +677,14 @@ function Install-JindaOpenSSH {
     # https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse
     if (-not $PSCmdlet.ShouldProcess('Windows OpenSSH client and server', 'Install and enable SSH for the selected LAN and the salon WireGuard subnet (TCP 22)')) { return $false }
     $ErrorActionPreference = 'Stop'
-    $lan = Get-JindaOpenSSHLan -Address $LanIPAddress
+    $lan = Invoke-JindaStep 'OpenSSH: resolve the LAN interface and allowed source addresses' {
+        Get-JindaOpenSSHLan -Address $LanIPAddress
+    }
     $restartNeeded = $false
     foreach ($name in @('OpenSSH.Client~~~~0.0.1.0', 'OpenSSH.Server~~~~0.0.1.0')) {
-        $capability = Get-WindowsCapability -Online -Name $name -ErrorAction Stop
+        $capability = Invoke-JindaStep "OpenSSH: Get-WindowsCapability -Online -Name $name" {
+            Get-WindowsCapability -Online -Name $name -ErrorAction Stop
+        }
         if (-not $capability) { throw "Windows does not offer the required capability: $name" }
         if ($capability.State -eq 'Installed') {
             Write-Host "$name is already installed."
@@ -674,11 +693,14 @@ function Install-JindaOpenSSH {
         if ($capability.State -ne 'NotPresent') {
             throw "$name has state $($capability.State). Complete any pending Windows servicing or restart, then run setup again."
         }
-        Write-Host "Installing $name using Windows optional features..."
         # Add-WindowsCapability reports RestartNeeded; it has no -NoRestart switch.
-        $result = Add-WindowsCapability -Online -Name $name -ErrorAction Stop
+        $result = Invoke-JindaStep "OpenSSH: Add-WindowsCapability -Online -Name $name" {
+            Add-WindowsCapability -Online -Name $name -ErrorAction Stop
+        }
         if ($result.RestartNeeded) { $restartNeeded = $true }
-        $installed = Get-WindowsCapability -Online -Name $name -ErrorAction Stop
+        $installed = Invoke-JindaStep "OpenSSH: verify $name with Get-WindowsCapability" {
+            Get-WindowsCapability -Online -Name $name -ErrorAction Stop
+        }
         if (-not $result.RestartNeeded -and $installed.State -ne 'Installed') {
             throw "$name was not installed successfully (state: $($installed.State))."
         }
@@ -696,24 +718,30 @@ function Install-JindaOpenSSH {
         LocalAddress = $lan.Address; RemoteAddress = $lan.RemoteAddresses
         InterfaceAlias = $lan.InterfacePattern
     }
-    if ($rule) {
-        Set-NetFirewallRule -Name $ruleName @ruleSettings -ErrorAction Stop | Out-Null
-    } else {
-        New-NetFirewallRule -Name $ruleName -DisplayName 'OpenSSH Server (sshd)' @ruleSettings -ErrorAction Stop | Out-Null
+    Invoke-JindaStep "OpenSSH: scope the $ruleName rule in Windows Defender Firewall with Advanced Security on $env:COMPUTERNAME" {
+        if ($rule) {
+            Set-NetFirewallRule -Name $ruleName @ruleSettings -ErrorAction Stop | Out-Null
+        } else {
+            New-NetFirewallRule -Name $ruleName -DisplayName 'OpenSSH Server (sshd)' @ruleSettings -ErrorAction Stop | Out-Null
+        }
     }
     if ($restartNeeded) {
         Write-Warning 'OpenSSH requires a restart. Restart Windows and run setup again to finish enabling the SSH service.'
         return $true
     }
-    $service = Get-Service -Name sshd -ErrorAction Stop
-    Set-Service -Name sshd -StartupType Automatic -ErrorAction Stop
-    if ($service.Status -ne 'Running') { Start-Service -Name sshd -ErrorAction Stop }
-    if ((Get-Service -Name sshd -ErrorAction Stop).Status -ne 'Running') {
-        throw 'OpenSSH is installed, but the sshd service is not running.'
+    Invoke-JindaStep 'OpenSSH: start and verify the sshd service' {
+        $service = Get-Service -Name sshd -ErrorAction Stop
+        Set-Service -Name sshd -StartupType Automatic -ErrorAction Stop
+        if ($service.Status -ne 'Running') { Start-Service -Name sshd -ErrorAction Stop }
+        if ((Get-Service -Name sshd -ErrorAction Stop).Status -ne 'Running') {
+            throw 'OpenSSH is installed, but the sshd service is not running.'
+        }
     }
-    Enable-JindaSshPowerShell
-    Test-JindaOpenSSHSetup -RuleName $ruleName -Lan $lan
-    if ($SshPublicKey) { Add-JindaOpenSSHManagementKey -PublicKey $SshPublicKey }
+    Invoke-JindaStep 'OpenSSH: configure the PowerShell SSH subsystem' { Enable-JindaSshPowerShell }
+    Invoke-JindaStep 'OpenSSH: verify the TCP listener and its inbound rule' { Test-JindaOpenSSHSetup -RuleName $ruleName -Lan $lan }
+    if ($SshPublicKey) {
+        Invoke-JindaStep 'OpenSSH: authorize the management public key' { Add-JindaOpenSSHManagementKey -PublicKey $SshPublicKey }
+    }
     Write-Host 'OpenSSH is installed and sshd is configured to start with Windows.'
     Write-Host 'Use an existing Windows account and its password or configured SSH key.'
     return $false
@@ -833,7 +861,7 @@ function Update-JindaWinGetSource {
     param([string]$WingetPath)
 
     Write-Host ''
-    Write-Host 'Refreshing the WinGet package index...'
+    Write-Host '[START] Refresh and verify the WinGet package index'
     try {
         # Capture the offered version before updating in case Microsoft publishes another index during the run.
         $sourceUri = 'https://cdn.winget.microsoft.com/cache/source2.msix'
@@ -944,7 +972,7 @@ function Install-JindaSoftware {
         return $false
     }
     # Validate the package list and any machine-specific list before installing.
-    $skippedApps = @(Get-JindaSkippedApps)
+    $skippedApps = @(Invoke-JindaStep 'Read skip-apps.conf' { Get-JindaSkippedApps })
     if ($SshPublicKey -and -not $EnableOpenSSH) {
         throw 'The public key requires the OpenSSH installation option to be enabled.'
     }
@@ -998,7 +1026,7 @@ function Install-JindaSoftware {
     $restartNeeded = $false
     if ($needsWinGet -and -not $SelectedStepsOnly -and $PSCmdlet.ShouldProcess('WinGet (Microsoft.AppInstaller)', 'Upgrade if a newer version is available')) {
         Write-Host ''
-        Write-Host 'Checking for a WinGet update and installing it if available...'
+        Write-Host '[START] Check for a WinGet update and install it if available'
         # Microsoft-supported self-update; no extra PowerShell module is required.
         # https://learn.microsoft.com/en-us/windows/msix/app-installer/install-update-app-installer
         & $winget.Source upgrade --id Microsoft.AppInstaller --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Host
@@ -1020,15 +1048,17 @@ function Install-JindaSoftware {
     $appsSkippedForSignIn = @()
     foreach ($package in $packages) {
         if ($package.Source -eq 'windows-capability') {
-            if (Install-JindaOpenSSH -LanIPAddress $LanIPAddress -SshPublicKey $SshPublicKey -WhatIf:$WhatIfPreference) { $restartNeeded = $true }
+            if (Invoke-JindaStep 'Install and configure Windows OpenSSH' {
+                Install-JindaOpenSSH -LanIPAddress $LanIPAddress -SshPublicKey $SshPublicKey -WhatIf:$WhatIfPreference
+            }) { $restartNeeded = $true }
             continue
         }
         if ($package.Source -eq 'yodeck') {
-            if (Install-JindaYodeck -WhatIf:$WhatIfPreference) { $restartNeeded = $true }
+            if (Invoke-JindaStep 'Install Yodeck Player' { Install-JindaYodeck -WhatIf:$WhatIfPreference }) { $restartNeeded = $true }
             continue
         }
         if ($package.Source -eq 'xibo') {
-            if (Install-JindaXibo -WhatIf:$WhatIfPreference) { $restartNeeded = $true }
+            if (Invoke-JindaStep 'Install Xibo Player' { Install-JindaXibo -WhatIf:$WhatIfPreference }) { $restartNeeded = $true }
             continue
         }
         Write-Host ''
@@ -1055,7 +1085,7 @@ function Install-JindaSoftware {
             '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'
         ) + $package.Extra
         if ($package.Scope) { $wingetArguments += @('--scope', $package.Scope) }
-        Write-Host "$($package.Name) installing or updating using WinGet..."
+        Write-Host "[START] Install or update $($package.Name) using WinGet ($($package.Id))"
         try {
             & $winget.Source @wingetArguments | Out-Host
             $wingetExitCode = $LASTEXITCODE
@@ -1080,7 +1110,10 @@ function Install-JindaSoftware {
             }
         }
         catch {
-            if ($package.Id -ne 'Google.Chrome') { throw }
+            if ($package.Id -ne 'Google.Chrome') {
+                Write-Host "[FAILED] $($package.Name) ($($package.Id)): $($_.Exception.Message)" -ForegroundColor Red
+                throw
+            }
             Write-Warning "Google Chrome did not complete successfully: $($_.Exception.Message) Installation will continue with the remaining apps."
         }
     }

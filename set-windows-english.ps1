@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Benoem de scriptuitvoering en de actieve stap in console en log - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Sla de algemene Windows-configuratie over als init.ps1 alleen een gekozen stap uitvoert - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-09 - Codex (AI): Kies een systeeminstallatie van PowerShell voor WinRM - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # 2026-11-26 - Loggrootten voor dedicated pc's - Onderzoek PRD1-storingen - codex://threads/01a212db-2b23-7b41-af70-10f760bca0ee
@@ -123,6 +124,18 @@ function Get-JindaCurrentPowerShell {
     return (Get-Process -Id $PID).Path
 }
 
+function Invoke-JindaStep {
+    param([string]$StepLabel, [scriptblock]$Work)
+
+    $stepStatus = if ($WhatIfPreference) { 'PLAN' } else { 'START' }
+    Write-Host "[$stepStatus] $StepLabel"
+    try { & $Work }
+    catch {
+        Write-Host "[FAILED] ${StepLabel}: $($_.Exception.Message)" -ForegroundColor Red
+        throw
+    }
+}
+
 function Invoke-JindaChildProcess {
     param(
         [string]$Executable,
@@ -134,6 +147,8 @@ function Invoke-JindaChildProcess {
     $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass')
     if ($NonInteractive) { $arguments += '-NonInteractive' }
     $arguments += @('-File', $ScriptPath) + $ScriptArguments
+    $mode = if ($Elevate) { 'administrator via UAC' } elseif ($NonInteractive) { 'non-interactive' } else { 'same console' }
+    Write-Host ('[START] Launch {0} using "{1}" ({2})' -f (Split-Path -Leaf $ScriptPath), $Executable, $mode)
     if ($Elevate) {
         # Start-Process joins its arguments, so explicitly quote paths and values.
         if (@($arguments | Where-Object { $_ -match '["\r\n]' }).Count) {
@@ -169,7 +184,6 @@ function Invoke-JindaManagedScript {
     $administrator = Test-JindaAdministrator
     if (-not $administrator -or (Get-JindaCurrentPowerShell) -ne $executable) {
         if ($RuntimeReady) { throw 'The relaunched process does not have the required administrator privileges or PowerShell version.' }
-        Write-Host "Starting with administrator privileges using $executable"
         return Invoke-JindaChildProcess -Executable $executable -ScriptPath $ScriptPath -ScriptArguments ($ScriptArguments + @('-RuntimeReady')) -Elevate:(-not $administrator)
     }
     $transcriptStarted = $false
@@ -182,7 +196,8 @@ function Invoke-JindaManagedScript {
         $null = Start-Transcript -LiteralPath $logPath -Force
         $transcriptStarted = $true
         Write-Host "Log file: $logPath"
-        Write-Host "PowerShell $($PSVersionTable.PSVersion); administrator privileges active."
+        Write-Host ('[START] {0} | PowerShell {1} ({2}) | administrator' -f
+            (Split-Path -Leaf $ScriptPath), $PSVersionTable.PSVersion, $PSVersionTable.PSEdition)
         return (& $Work)
     }
     catch {
@@ -454,12 +469,17 @@ function Invoke-LanRemoteAccessSetup {
     Assert-LanRemoteAccessAdministrator
     # Scope the rules before enabling, and again afterwards because Microsoft's
     # remoting setup may update standard firewall rules itself.
-    Set-LanRemoteAccessRuleScope -Plan $Plan
+    Invoke-JindaStep "Scope remote access rules in Windows Defender Firewall with Advanced Security on $env:COMPUTERNAME" {
+        Set-LanRemoteAccessRuleScope -Plan $Plan
+    }
     if ($Plan.EnableWinRM) {
         try {
-            Enable-PSRemoting -SkipNetworkProfileCheck -Force -Confirm:$false -ErrorAction Stop
-            Write-Host "Configuring WinRM using PowerShell $($Plan.PowerShell7.Version)..."
-            Invoke-JindaPowerShell7Remoting -Executable $Plan.PowerShell7.Path
+            Invoke-JindaStep 'WinRM: enable Windows PowerShell remoting' {
+                Enable-PSRemoting -SkipNetworkProfileCheck -Force -Confirm:$false -ErrorAction Stop
+            }
+            Invoke-JindaStep "WinRM: configure the PowerShell $($Plan.PowerShell7.Version) endpoint" {
+                Invoke-JindaPowerShell7Remoting -Executable $Plan.PowerShell7.Path
+            }
         }
         finally {
             # Include any extra standard rule created by Microsoft's setup.
@@ -501,16 +521,18 @@ function Invoke-LanRemoteAccessSetup {
     # Enable the scoped RDP rules before touching the listener. Do not restart
     # TermService: an existing RDP session should not be forcibly disconnected.
     if ($Plan.EnableRemoteDesktop) {
-        Set-NetFirewallRule -PolicyStore PersistentStore -Name 'RemoteDesktop-UserMode-In-TCP' `
-            -Enabled True -Protocol TCP -LocalPort $Plan.RDPPort -ErrorAction Stop
-        Set-NetFirewallRule -PolicyStore PersistentStore -Name 'RemoteDesktop-UserMode-In-UDP' `
-            -Enabled True -Protocol UDP -LocalPort $Plan.RDPPort -ErrorAction Stop
-        Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' `
-            -Name fDenyTSConnections -Value 0 -ErrorAction Stop
-        Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
-            -Name UserAuthentication -Value 1 -ErrorAction Stop
-        Set-Service -Name TermService -StartupType Automatic -ErrorAction Stop
-        Start-Service -Name TermService -ErrorAction Stop
+        Invoke-JindaStep "RDP: enable Remote Desktop and start TermService on port $($Plan.RDPPort)" {
+            Set-NetFirewallRule -PolicyStore PersistentStore -Name 'RemoteDesktop-UserMode-In-TCP' `
+                -Enabled True -Protocol TCP -LocalPort $Plan.RDPPort -ErrorAction Stop
+            Set-NetFirewallRule -PolicyStore PersistentStore -Name 'RemoteDesktop-UserMode-In-UDP' `
+                -Enabled True -Protocol UDP -LocalPort $Plan.RDPPort -ErrorAction Stop
+            Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' `
+                -Name fDenyTSConnections -Value 0 -ErrorAction Stop
+            Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
+                -Name UserAuthentication -Value 1 -ErrorAction Stop
+            Set-Service -Name TermService -StartupType Automatic -ErrorAction Stop
+            Start-Service -Name TermService -ErrorAction Stop
+        }
     }
 
     if (-not $Plan.SkipPing) { Set-LanRemoteAccessPingRule -Plan $Plan }
@@ -932,27 +954,28 @@ function Invoke-JindaConfiguration {
     $remotePlan = $null
     if ($EnableRemoteDesktop -or $EnableWinRM) {
         if (-not $LanIPAddress) { throw 'LanIPAddress is required for remote access. Start with init.ps1 to select the LAN.' }
-        $remotePlan = Get-LanRemoteAccessPlan -Address $LanIPAddress -EnableRemoteDesktop:$EnableRemoteDesktop -EnableWinRM:$EnableWinRM -SkipPing:$SelectedStepsOnly
+        $remotePlan = Invoke-JindaStep 'Prepare the selected RDP and WinRM configuration' {
+            Get-LanRemoteAccessPlan -Address $LanIPAddress -EnableRemoteDesktop:$EnableRemoteDesktop -EnableWinRM:$EnableWinRM -SkipPing:$SelectedStepsOnly
+        }
     }
     if (-not $SelectedStepsOnly) {
-        Set-JindaWindowsEnglish -Keyboard $Keyboard
-        Write-Host ''
-        Set-JindaLocalPasswordAgePolicy
-        Set-JindaEventLogSizes
-        Set-JindaBlankPasswordPolicy
-        Write-Host ''
-        Set-JindaBrowserBookmarks
+        Invoke-JindaStep 'Set the Windows display language and keyboard layout' { Set-JindaWindowsEnglish -Keyboard $Keyboard }
+        Invoke-JindaStep 'Set the local password expiration policy' { Set-JindaLocalPasswordAgePolicy }
+        Invoke-JindaStep 'Set Windows event log sizes' { Set-JindaEventLogSizes }
+        Invoke-JindaStep 'Set the local blank-password policy' { Set-JindaBlankPasswordPolicy }
+        Invoke-JindaStep 'Configure browser bookmarks' { Set-JindaBrowserBookmarks }
     }
-    if ($LockChromeDownloads) { Set-JindaChromeDownloadDirectory }
+    if ($LockChromeDownloads) {
+        Invoke-JindaStep 'Restrict Chrome downloads to the Downloads folder' { Set-JindaChromeDownloadDirectory }
+    }
     if ($remotePlan) {
         Write-Host ''
-        Write-Host 'Configuring the selected LAN access options...'
         $remotePlan | Select-Object Address, RemoteAddresses, WinRMRemoteAddresses, PingRemoteAddresses, InterfaceAlias, EnableRemoteDesktop, EnableWinRM | Format-List | Out-Host
-        Invoke-LanRemoteAccessSetup -Plan $remotePlan | Out-Host
+        Invoke-JindaStep 'Apply the selected LAN remote access configuration' { Invoke-LanRemoteAccessSetup -Plan $remotePlan | Out-Host }
     }
-    $restartNeeded = $RemoveBundledApps -and (Uninstall-JindaBundledApps)
+    $restartNeeded = $RemoveBundledApps -and (Invoke-JindaStep 'Uninstall selected bundled Windows apps' { Uninstall-JindaBundledApps })
     Write-Host ''
-    if (-not $SelectedStepsOnly) { Set-JindaStoreUpdates }
+    if (-not $SelectedStepsOnly) { Invoke-JindaStep 'Configure Microsoft Store updates' { Set-JindaStoreUpdates } }
     if ($restartNeeded) { return 3010 }
     return 0
 }

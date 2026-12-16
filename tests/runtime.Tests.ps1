@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de zichtbare workernaam en het gekozen PowerShell-programma zonder parameterwaarden - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de beperkte WinRM-configuratie zonder algemene Windows-stappen - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-11-26 - Loggrootten voor dedicated pc's - Onderzoek PRD1-storingen - codex://threads/01a212db-2b23-7b41-af70-10f760bca0ee
 $projectPath = Split-Path -Parent $PSScriptRoot
@@ -210,6 +211,15 @@ Describe 'Starting an elevated child safely' {
     It 'places NonInteractive before File so it is a host option' {
         Invoke-JindaChildProcess -Executable 'C:\pwsh.exe' -ScriptPath 'C:\config.ps1' -Elevate -NonInteractive | Should Be 3010
         Assert-MockCalled Start-Process -Times 1 -Exactly -Scope It -ParameterFilter { $ArgumentList -like '*"-NonInteractive" "-File" "C:\config.ps1"*' }
+    }
+
+    It 'prints the script, executable and launch mode without logging parameter values' {
+        Mock Write-Host {}
+        Invoke-JindaChildProcess -Executable 'C:\pwsh.exe' -ScriptPath 'C:\init.ps1' -ScriptArguments @('-SetupPlan', 'private-plan') -Elevate | Should Be 3010
+        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Object -eq '[START] Launch init.ps1 using "C:\pwsh.exe" (administrator via UAC)'
+        }
+        Assert-MockCalled Write-Host -Times 0 -Exactly -Scope It -ParameterFilter { $Object -like '*private-plan*' }
     }
 
     It 'reports rejected UAC and never starts a second process' {
