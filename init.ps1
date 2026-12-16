@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Voeg zes privacykeuzes voor het huidige profiel toe - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Verwijder Discord in de oorspronkelijke gebruikerssessie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-15 - Maak de installatie van PowerShell 7 een aparte keuze - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-09 - Voeg de keuze toe om VS Code voor een update te sluiten - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
@@ -53,6 +54,8 @@ Ask (default), Yes or No. Installs the OpenSSH client/server and enables SSH on 
 The question defaults to No and is independent of the apps choice.
 .PARAMETER RemoveBundledApps
 Ask (default), Yes or No. Removes LinkedIn and Microsoft Solitaire Collection. Defaults to No.
+.PARAMETER DisableRecommendationsAndOffers
+Ask (default), Yes or No. Turns off the six Recommendations & offers settings for the current Windows user before elevation. Defaults to No.
 .PARAMETER RemoveDiscord
 Ask (default), Yes or No. Offers to remove Discord if installed. The question defaults to No.
 .PARAMETER LockChromeDownloads
@@ -89,6 +92,7 @@ param(
     [ValidateSet('Not checked', 'Skipped', 'No desktop session', 'Already available', 'Unavailable', 'Settings opened', 'Error')]
     [string]$WindowsHelloStatus = 'Not checked',
     [Parameter(DontShow = $true)][switch]$RuntimeReady,
+    [ValidateSet('Ask', 'Yes', 'No')][string]$DisableRecommendationsAndOffers = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$RemoveDiscord = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallProjectionPlayers = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallYodeck = 'Ask',
@@ -418,6 +422,28 @@ function Select-JindaLanAddress {
         }
     }
     return $selected[0]
+}
+
+function Disable-JindaRecommendationsAndOffers {
+    $currentVersion = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
+    $settings = @(
+        @{ Path = "$currentVersion\Privacy"; Name = 'TailoredExperiencesWithDiagnosticDataEnabled'; Value = 0 }
+        @{ Path = 'HKCU:\Control Panel\International\User Profile'; Name = 'HttpAcceptLanguageOptOut'; Value = 1 }
+        @{ Path = "$currentVersion\Explorer\Advanced"; Name = 'Start_TrackProgs'; Value = 0 }
+        @{ Path = "$currentVersion\SystemSettings\AccountNotifications"; Name = 'EnableAccountNotifications'; Value = 0 }
+        @{ Path = "$currentVersion\ContentDeliveryManager"; Name = 'SubscribedContent-338393Enabled'; Value = 0 }
+        @{ Path = "$currentVersion\ContentDeliveryManager"; Name = 'SubscribedContent-353694Enabled'; Value = 0 }
+        @{ Path = "$currentVersion\ContentDeliveryManager"; Name = 'SubscribedContent-353696Enabled'; Value = 0 }
+        @{ Path = "$currentVersion\ContentDeliveryManager"; Name = 'SubscribedContent-353698Enabled'; Value = 0 }
+        @{ Path = "$currentVersion\AdvertisingInfo"; Name = 'Enabled'; Value = 0 }
+    )
+    foreach ($setting in $settings) {
+        if (-not (Test-Path -LiteralPath $setting.Path)) {
+            New-Item -Path $setting.Path -Force -ErrorAction Stop | Out-Null
+        }
+        New-ItemProperty @setting -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+    }
+    Write-Host 'Recommendations & offers settings applied for the current Windows user.'
 }
 
 function Test-JindaDiscordInstalled {
@@ -793,7 +819,11 @@ function Invoke-JindaInitialization {
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
     try {
-        if (-not $RuntimeReady) { Write-Host "Jinda init 1.1.0 | Last modified: 2026-12-16 10:50:33 +01:00" }
+        if (-not $RuntimeReady) { Write-Host "Jinda init 1.2.0 | Last modified: 2026-12-16 11:06:53 +01:00" }
+        if (-not $RuntimeReady -and -not $WhatIfPreference -and
+            (Read-JindaYesNo -Prompt 'Turn off the six Windows Recommendations & offers settings for the current user?' -Choice $DisableRecommendationsAndOffers)) {
+            Disable-JindaRecommendationsAndOffers
+        }
         if (-not $RuntimeReady -and -not $WhatIfPreference -and $RemoveDiscord -ne 'No' -and
             (Test-JindaDiscordInstalled -Scope user)) {
             if (Read-JindaYesNo -Prompt 'Uninstall Discord for the current Windows user?' -Choice $RemoveDiscord) {

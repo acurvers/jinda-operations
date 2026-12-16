@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Voeg zes privacykeuzes voor het huidige profiel toe - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Verwijder Discord in de oorspronkelijke gebruikerssessie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-15 - Test de doorgifte van de optionele PowerShell 7-installatie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-09 - Test doorgifte van de VS Code-keuze aan het installatiescript - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
@@ -571,11 +572,34 @@ Describe 'Initialization entry point forwards the repair switch' {
         Mock New-Item {}
         Mock Start-Transcript {}
         Mock Stop-Transcript {}
+        $DisableRecommendationsAndOffers = 'No'
+        Mock Disable-JindaRecommendationsAndOffers {}
         $script:discordInstalledForEntryTest = $false
         $script:discordRemovedBeforeElevation = $false
         Mock Test-JindaDiscordInstalled { $script:discordInstalledForEntryTest }
         Mock Invoke-JindaInitialization { 0 }
         Mock Invoke-JindaWindowsHelloPinSetup {}
+    }
+
+    It 'applies the privacy choice before elevation and applies it only once' {
+        Mock Test-JindaAdministrator { $false }
+        $script:privacyAppliedBeforeElevation = $false
+        Mock Disable-JindaRecommendationsAndOffers { $script:privacyAppliedBeforeElevation = $true }
+        Mock Invoke-JindaChildProcess { if (-not $script:privacyAppliedBeforeElevation) { throw 'Privacy settings ran too late' }; 0 }
+        $DisableRecommendationsAndOffers = 'Yes'
+        & $script:initEntry
+        Assert-MockCalled Disable-JindaRecommendationsAndOffers -Times 1 -Exactly -Scope It
+        Assert-MockCalled Invoke-JindaChildProcess -Times 1 -Exactly -Scope It -ParameterFilter { $ScriptArguments -contains '-RuntimeReady' }
+    }
+
+    It 'skips privacy settings on relaunch and in WhatIf mode' {
+        $DisableRecommendationsAndOffers = 'Yes'
+        $RuntimeReady = $true
+        & $script:initEntry
+        $RuntimeReady = $false
+        $WhatIfPreference = $true
+        & $script:initEntry
+        Assert-MockCalled Disable-JindaRecommendationsAndOffers -Times 0 -Exactly -Scope It
     }
 
     It 'removes per-user Discord before requesting elevation' {
@@ -659,6 +683,34 @@ Describe 'Initialization entry point forwards the repair switch' {
         Assert-MockCalled Invoke-JindaWindowsHelloPinSetup -Times 0 -Exactly -Scope It
         Assert-MockCalled Invoke-JindaInitialization -Times 1 -Exactly -Scope It -ParameterFilter {
             $WindowsHelloStatus -eq 'Settings opened'
+        }
+    }
+}
+
+Describe 'Recommendations and offers registry settings' {
+    It 'writes only the expected current-user DWORD values' {
+        $script:privacyValues = @{}
+        Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like 'HKCU:*' }
+        Mock New-ItemProperty {
+            if ($Path -notlike 'HKCU:*' -or $PropertyType -ne 'DWord') { throw 'Unexpected registry target or type' }
+            $script:privacyValues[$Name] = $Value
+        }
+        Disable-JindaRecommendationsAndOffers
+        $expected = @{
+            TailoredExperiencesWithDiagnosticDataEnabled = 0
+            HttpAcceptLanguageOptOut = 1
+            Start_TrackProgs = 0
+            EnableAccountNotifications = 0
+            'SubscribedContent-338393Enabled' = 0
+            'SubscribedContent-353694Enabled' = 0
+            'SubscribedContent-353696Enabled' = 0
+            'SubscribedContent-353698Enabled' = 0
+            Enabled = 0
+        }
+        $script:privacyValues.Count | Should Be $expected.Count
+        foreach ($name in $expected.Keys) {
+            $script:privacyValues.ContainsKey($name) | Should Be $true
+            $script:privacyValues[$name] | Should Be $expected[$name]
         }
     }
 }
