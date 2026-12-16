@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de beveiligde apparaatreferentie en upload zonder credentialprompt - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de O-keuzes, afhankelijkheden en het meenemen van het plan bij UAC - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de eenmalige NAS-referentie en de optionele Tailscale-installatie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de HTTPS-logroute en het aparte Win11Debloat-proces - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -687,7 +688,7 @@ $script:initEntry = [scriptblock]::Create("[CmdletBinding(SupportsShouldProcess 
 Describe 'Initialization collects the plan before changing the desktop and preserves it over UAC' {
     BeforeEach {
         $script:entryPlan = [pscustomobject]@{
-            OnlyStep = ''; SaveUploadCredential = $true; DisableRecommendationsAndOffers = $true
+            OnlyStep = ''; DisableRecommendationsAndOffers = $true
             RemoveUserDiscord = $true; WindowsHelloPin = $true; InstallTailscale = $true; OpenSSH = $true
             RegisterWinGet = $false; LanIPAddress = '10.20.30.40'
         }
@@ -696,7 +697,6 @@ Describe 'Initialization collects the plan before changing the desktop and prese
         Mock Get-JindaSetupOptions { $script:entryEvents.Add('choices'); $script:entryPlan }
         Mock Resolve-JindaSetupDependencies { $script:entryEvents.Add('dependencies') }
         Mock Set-JindaSetupLan { $script:entryEvents.Add('lan') }
-        Mock Initialize-JindaUploadCredential { $script:entryEvents.Add('credential') }
         Mock New-Item {}
         Mock Start-Transcript { $script:entryEvents.Add('transcript') }
         Mock Stop-Transcript {}
@@ -711,9 +711,9 @@ Describe 'Initialization collects the plan before changing the desktop and prese
         Mock Invoke-JindaChildProcess { $script:relayedArguments = $ScriptArguments; $script:entryEvents.Add('elevate'); 0 }
     }
 
-    It 'collects choices before credential handling, desktop changes and administrator relaunch' {
+    It 'collects choices before desktop changes and administrator relaunch' {
         & $script:initEntry -InstallTailscale Yes -RepairWinGet -Keyboard US
-        ($script:entryEvents -join ',') | Should Be 'choices,dependencies,lan,credential,transcript,privacy,discord,pin,elevate'
+        ($script:entryEvents -join ',') | Should Be 'choices,dependencies,lan,transcript,privacy,discord,pin,elevate'
         Assert-MockCalled Get-JindaSetupOptions -Times 1 -Exactly -Scope It -ParameterFilter { $InstallTailscale -eq 'Yes' -and $IncludeStartup }
         ($script:relayedArguments -contains '-RepairWinGet') | Should Be $true
         ($script:relayedArguments -contains '-RuntimeReady') | Should Be $true
@@ -796,6 +796,12 @@ Describe 'Recommendations and offers registry settings' {
 }
 
 Describe 'DS218 transcript publication' {
+    BeforeEach {
+        Mock Get-JindaUploadCredential {
+            [pscredential]::new('demo-test', (ConvertTo-SecureString 'mock-password' -AsPlainText -Force))
+        }
+    }
+
     It 'includes the Windows computer name and addresses in a distinct filename' {
         Mock Get-NetIPAddress { [pscustomobject]@{ IPAddress = '192.168.52.44'; AddressState = 'Preferred' } }
         Mock Send-JindaSetupLog {}
@@ -811,6 +817,17 @@ Describe 'DS218 transcript publication' {
         Mock Write-Warning {}
         Publish-JindaSetupLog -Path 'C:\Temp\init.log'
         Assert-MockCalled Write-Warning -Times 1 -Exactly -Scope It -ParameterFilter { $Message -like '*Local copy: C:\Temp\init.log*' }
+    }
+
+    It 'keeps the log locally when the PC is not provisioned without asking for credentials' {
+        Mock Get-JindaUploadCredential {}
+        Mock Read-Host { throw 'Unexpected credential prompt' }
+        Mock Send-JindaSetupLog {}
+        Mock Write-Host {}
+        Publish-JindaSetupLog -Path 'C:\Temp\init.log'
+        Assert-MockCalled Send-JindaSetupLog -Times 0 -Exactly -Scope It
+        Assert-MockCalled Read-Host -Times 0 -Exactly -Scope It
+        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -like '*C:\Temp\init.log*' }
     }
 }
 
@@ -837,6 +854,7 @@ function Invoke-JindaTestLogCurl {
 
 Describe 'DS218 HTTPS setup log upload' {
     It 'provides Basic authentication through stdin and validates the endpoint result' {
+        Mock Test-JindaAdministrator { $false }
         Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like '*JindaLogs.credential.xml' }
         Mock Import-Clixml {
             [pscredential]::new('demo-test', (ConvertTo-SecureString 'mock-password' -AsPlainText -Force))
@@ -850,18 +868,24 @@ Describe 'DS218 HTTPS setup log upload' {
     }
 }
 
-Describe 'One-time DS218 credentials' {
-    It 'saves a DPAPI-protected credential and skips the prompt on a second run' {
-        $path = Join-Path (Join-Path $TestDrive 'JindaOperations') 'JindaLogs.credential.xml'
-        Mock Get-JindaUploadCredentialPath { $path }
-        Mock Test-JindaInteractiveConsole { $true }
-        Mock Read-JindaYesNo { $true }
-        Mock Get-Credential { [pscredential]::new('demo-test', (ConvertTo-SecureString 'mock-password' -AsPlainText -Force)) }
-        Mock Write-Host {}
-        Initialize-JindaUploadCredential
-        Initialize-JindaUploadCredential
-        Assert-MockCalled Get-Credential -Times 1 -Exactly -Scope It
-        (Get-Content -LiteralPath $path -Raw) | Should Not Match 'mock-password'
+Describe 'DS218 device provisioning without an installer prompt' {
+    It 'restricts the device key and reads a machine-encrypted credential without a user file' {
+        $script:encryptedUpload = $null
+        Mock Test-JindaAdministrator { $true }
+        Mock Test-Path { $true } -ParameterFilter { $LiteralPath -eq 'HKLM:\SOFTWARE\JindaLogsUpload' }
+        Mock Set-Acl {}
+        Mock New-ItemProperty { $script:encryptedUpload = $Value } -ParameterFilter {
+            $LiteralPath -eq 'HKLM:\SOFTWARE\JindaLogsUpload' -and $PropertyType -eq 'Binary'
+        }
+        Mock Get-ItemPropertyValue { return ,$script:encryptedUpload } -ParameterFilter { $LiteralPath -eq 'HKLM:\SOFTWARE\JindaLogsUpload' }
+        $credential = [pscredential]::new('demo-test', (ConvertTo-SecureString 'mock-password' -AsPlainText -Force))
+        Set-JindaMachineUploadCredential -Credential $credential
+        Assert-MockCalled Set-Acl -Times 1 -Exactly -Scope It -ParameterFilter {
+            $AclObject.AreAccessRulesProtected -and
+            (($AclObject.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
+                ForEach-Object { $_.IdentityReference.Value } | Sort-Object) -join ',') -eq 'S-1-5-18,S-1-5-32-544'
+        }
+        [Text.Encoding]::UTF8.GetString($script:encryptedUpload) | Should Not Match 'mock-password'
         $saved = Get-JindaUploadCredential
         $saved.UserName | Should Be 'demo-test'
         $saved.GetNetworkCredential().Password | Should Be 'mock-password'

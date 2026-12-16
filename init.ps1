@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Lees de NAS-uploadreferentie uit beveiligde apparaatopslag zonder setupvraag - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Laat O uitsluitend de gekozen installatiestap uitvoeren - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Vraag eenmalig om de NAS-uploadreferentie en bied Tailscale apart aan - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Gebruik HTTPS voor alle loguploads en bied Win11Debloat aan in een apart venster - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -25,9 +26,9 @@ Start Jinda setup: choose options first, optionally install software, then confi
 Requests administrator privileges when needed and collects all choices up front.
 Uses the two scripts from the same GitHub ZIP package and selects PowerShell again
 after the optional software installation.
-Setup uploads logs over HTTPS to the DS218 and keeps a local copy. The uploader
-uses the Windows-protected credential at %LOCALAPPDATA%\JindaOperations\JindaLogs.credential.xml.
-If the credential is missing or unreadable, interactive setup offers to save it before elevation.
+Setup uploads logs over HTTPS to the DS218 using a provisioned Windows credential and keeps a local copy.
+An administrator can provision the device credential separately with Set-JindaMachineUploadCredential.
+Setup also accepts existing per-user credentials in %LOCALAPPDATA%\JindaOperations\JindaLogs.credential.xml.
 Interactive setup can open Win11Debloat in a separate window without waiting for it.
 At each setup choice, O selects only that step and clears the earlier selections.
 .PARAMETER Keyboard
@@ -219,10 +220,64 @@ function Get-JindaUploadCredentialPath {
     Join-Path $env:LOCALAPPDATA 'JindaOperations\JindaLogs.credential.xml'
 }
 
+function Get-JindaMachineUploadCredentialPath {
+    'HKLM:\SOFTWARE\JindaLogsUpload'
+}
+
+function Set-JindaMachineUploadCredential {
+    param([Parameter(Mandatory)][pscredential]$Credential)
+
+    if (-not (Test-JindaAdministrator)) { throw 'Device credential provisioning requires an administrator.' }
+    if ($Credential.UserName -notmatch '^[A-Za-z0-9._-]+$' -or $Credential.Password.Length -eq 0) {
+        throw 'Enter a JindaLogs username and a non-empty password.'
+    }
+
+    $path = Get-JindaMachineUploadCredentialPath
+    $administrator = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    $acl = [Security.AccessControl.RegistrySecurity]::new()
+    $acl.SetOwner($administrator)
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($principal in @($administrator, $system)) {
+        $rule = [Security.AccessControl.RegistryAccessRule]::new($principal, 'FullControl', 'Allow')
+        $acl.AddAccessRule($rule)
+    }
+    if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path -ErrorAction Stop | Out-Null }
+    Set-Acl -LiteralPath $path -AclObject $acl -ErrorAction Stop
+
+    Add-Type -AssemblyName System.Security
+    $record = @{ UserName = $Credential.UserName; Password = $Credential.GetNetworkCredential().Password }
+    $payload = [Text.Encoding]::UTF8.GetBytes(($record | ConvertTo-Json -Compress))
+    try {
+        $encrypted = [Security.Cryptography.ProtectedData]::Protect($payload, $null, 'LocalMachine')
+        New-ItemProperty -LiteralPath $path -Name 'Credential' -Value $encrypted -PropertyType Binary -Force -ErrorAction Stop | Out-Null
+    }
+    finally { [Array]::Clear($payload, 0, $payload.Length) }
+}
+
 function Get-JindaUploadCredential {
+    if (Test-JindaAdministrator) {
+        $machinePath = Get-JindaMachineUploadCredentialPath
+        if (Test-Path -LiteralPath $machinePath) {
+            $encrypted = Get-ItemPropertyValue -LiteralPath $machinePath -Name Credential -ErrorAction SilentlyContinue
+            if ($encrypted) {
+                Add-Type -AssemblyName System.Security
+                $payload = [Security.Cryptography.ProtectedData]::Unprotect($encrypted, $null, 'LocalMachine')
+                try {
+                    $record = [Text.Encoding]::UTF8.GetString($payload) | ConvertFrom-Json -ErrorAction Stop
+                    if ($record.UserName -notmatch '^[A-Za-z0-9._-]+$' -or -not $record.Password) {
+                        throw 'The provisioned DS218 device credential is invalid.'
+                    }
+                    return [pscredential]::new($record.UserName, (ConvertTo-SecureString $record.Password -AsPlainText -Force))
+                }
+                finally { [Array]::Clear($payload, 0, $payload.Length) }
+            }
+        }
+    }
+
     $credentialPath = Get-JindaUploadCredentialPath
     if (-not (Test-Path -LiteralPath $credentialPath -PathType Leaf)) {
-        throw 'No DS218 upload credential is configured for this Windows account.'
+        return
     }
     $credential = Import-Clixml -LiteralPath $credentialPath -ErrorAction Stop
     if ($credential -isnot [pscredential] -or $credential.UserName -notmatch '^[A-Za-z0-9._-]+$' -or
@@ -232,36 +287,11 @@ function Get-JindaUploadCredential {
     return $credential
 }
 
-function Initialize-JindaUploadCredential {
-    param([ValidateSet('Ask', 'Yes', 'No')][string]$Choice = 'Ask')
-    if (-not (Test-JindaInteractiveConsole)) { return }
-    try { $null = Get-JindaUploadCredential; return }
-    catch { Write-Verbose 'No usable DS218 upload credential was found.' }
-
-    if (-not (Read-JindaYesNo -Prompt 'Save the DS218 log upload username and password for this Windows account?' -Choice $Choice)) { return }
-    $credential = Get-Credential -Message 'Enter the JindaLogs upload account for the DS218.'
-    if (-not $credential) { return }
-    if ($credential.UserName -notmatch '^[A-Za-z0-9._-]+$' -or $credential.Password.Length -eq 0) {
-        throw 'Enter a JindaLogs username and a non-empty password.'
-    }
-
-    $credentialPath = Get-JindaUploadCredentialPath
-    $null = New-Item -ItemType Directory -Path (Split-Path -Parent $credentialPath) -Force -ErrorAction Stop
-    $temporaryPath = "$credentialPath.$([guid]::NewGuid().ToString('N')).tmp"
-    try {
-        $credential | Export-Clixml -LiteralPath $temporaryPath -ErrorAction Stop
-        Move-Item -LiteralPath $temporaryPath -Destination $credentialPath -Force -ErrorAction Stop
-        Write-Host 'The DS218 upload credential has been saved for this Windows account.'
-    }
-    finally {
-        if (Test-Path -LiteralPath $temporaryPath) { Remove-Item -LiteralPath $temporaryPath -ErrorAction SilentlyContinue }
-    }
-}
-
 function Send-JindaSetupLog {
-    param([string]$Path, [string]$Name)
+    param([string]$Path, [string]$Name, [pscredential]$Credential)
 
-    $credential = Get-JindaUploadCredential
+    if (-not $Credential) { $Credential = Get-JindaUploadCredential }
+    if (-not $Credential) { throw 'DS218 upload requires a provisioned credential on this PC.' }
     $pair = '{0}:{1}' -f $credential.UserName, $credential.GetNetworkCredential().Password
     $authorization = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pair))
     $curl = Get-Command -Name curl.exe -CommandType Application -ErrorAction Stop
@@ -272,7 +302,7 @@ function Send-JindaSetupLog {
         --connect-timeout 4 --max-time 25 --header "X-Jinda-Log: $Name" --data-binary "@$Path" `
         'https://jinda-logs.ds218ac.synology.me/'
     if ($status -eq '401') {
-        throw 'The DS218 rejected the upload credential (HTTP 401). To enter it again, remove the saved JindaLogs.credential.xml from the JindaOperations folder in LocalAppData and rerun setup.'
+        throw 'The DS218 rejected the upload credential (HTTP 401). Update the provisioned credential for this PC.'
     }
     if ($LASTEXITCODE -ne 0 -or $status -ne '201') {
         throw "DS218 log upload failed (curl $LASTEXITCODE, HTTP $status)."
@@ -280,16 +310,21 @@ function Send-JindaSetupLog {
 }
 
 function Publish-JindaSetupLog {
-    param([string]$Path)
+    param([string]$Path, [switch]$QuietIfMissing)
 
     try {
+        $credential = Get-JindaUploadCredential
+        if (-not $credential) {
+            if (-not $QuietIfMissing) { Write-Host "Log kept locally until DS218 upload is provisioned: $Path" }
+            return
+        }
         $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
             $_.AddressState -eq 'Preferred' -and $_.IPAddress -notmatch '^(127\.|169\.254\.|0\.)'
         } | Select-Object -ExpandProperty IPAddress -Unique | Sort-Object)
         $addressLabel = if ($addresses) { ($addresses | Select-Object -First 4) -join '_' } else { 'no-ipv4' }
         $computer = $env:COMPUTERNAME -replace '[^a-zA-Z0-9._-]', '_'
         $name = '{0}-{1}-{2}-{3}' -f $computer, $addressLabel, ([guid]::NewGuid().ToString('N')), (Split-Path -Leaf $Path)
-        Send-JindaSetupLog -Path $Path -Name $name
+        Send-JindaSetupLog -Path $Path -Name $name -Credential $credential
         Write-Host "NAS log saved: $name"
     }
     catch {
@@ -878,7 +913,7 @@ function Get-JindaSetupOptions {
         [string]$WindowsHelloPin = 'Ask', [string]$InstallTailscale = 'Ask'
     )
     $options = [pscustomobject]@{
-        OnlyStep = ''; SaveUploadCredential = $false; DisableRecommendationsAndOffers = $false
+        OnlyStep = ''; DisableRecommendationsAndOffers = $false
         RemoveUserDiscord = $false; WindowsHelloPin = $false; InstallEssentialApps = $false
         CloseVSCodeForUpdate = $false; InstallOptionalApps = $false; InstallPowerShell7 = $false
         InstallProjectionPlayers = $false; InstallYodeck = $false; InstallXibo = $false; InstallClamAV = $false
@@ -889,10 +924,6 @@ function Get-JindaSetupOptions {
     }
     Write-Host 'Choose the setup options. Use O to run only the current step.'
     if ($IncludeStartup) {
-        if (Test-JindaInteractiveConsole) {
-            try { $null = Get-JindaUploadCredential }
-            catch { Read-JindaSetupChoice $options SaveUploadCredential 'Save the DS218 log upload username and password for this Windows account?' }
-        }
         Read-JindaSetupChoice $options DisableRecommendationsAndOffers 'Turn off the six Windows Recommendations & offers settings for the current user?' -Choice $DisableRecommendationsAndOffers
         if (-not $options.OnlyStep -and $RemoveDiscord -ne 'No' -and (Test-JindaDiscordInstalled -Scope user)) {
             Read-JindaSetupChoice $options RemoveUserDiscord 'Uninstall Discord for the current Windows user?' -Choice $RemoveDiscord
@@ -1252,7 +1283,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     $options = $null
     $exitCode = 1
     try {
-        if (-not $RuntimeReady) { Write-Host "Jinda init 1.8.0 | Last modified: 2026-12-16 12:46:08 +01:00" }
+        if (-not $RuntimeReady) { Write-Host "Jinda init 1.8.1 | Last modified: 2026-12-16 12:50:03 +01:00" }
         if ($WhatIfPreference) {
             $exitCode = Invoke-JindaInitialization -WhatIf
         } elseif (-not $RuntimeReady) {
@@ -1263,10 +1294,6 @@ if ($MyInvocation.InvocationName -ne '.') {
             $options = Get-JindaSetupOptions @choiceArguments -IncludeStartup
             Resolve-JindaSetupDependencies -Options $options -RegisterWinGet $RegisterWinGet -AllowOnly
             Set-JindaSetupLan -Options $options -Address $LanIPAddress
-            if ($options.SaveUploadCredential) {
-                try { Initialize-JindaUploadCredential -Choice Yes }
-                catch { Write-Warning "Could not save the DS218 upload credential: $($_.Exception.Message)" }
-            }
             try {
                 $startupFolder = Join-Path $env:LOCALAPPDATA 'JindaOperations\Logs'
                 New-Item -ItemType Directory -Path $startupFolder -Force -ErrorAction Stop | Out-Null
@@ -1292,7 +1319,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             $startupTranscript = $false
         }
         if ($options) {
-            if ($options.OnlyStep -in @('SaveUploadCredential', 'DisableRecommendationsAndOffers', 'RemoveUserDiscord', 'WindowsHelloPin')) {
+            if ($options.OnlyStep -in @('DisableRecommendationsAndOffers', 'RemoveUserDiscord', 'WindowsHelloPin')) {
                 $exitCode = 0
             } else {
                 $planJson = $options | ConvertTo-Json -Compress
@@ -1314,7 +1341,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
     finally {
         if ($startupTranscript) { Stop-Transcript -ErrorAction SilentlyContinue | Out-Null }
-        if ($startupLog -and -not $options.OnlyStep) { Publish-JindaSetupLog -Path $startupLog }
+        if ($startupLog -and -not $options.OnlyStep) { Publish-JindaSetupLog -Path $startupLog -QuietIfMissing }
     }
     exit $exitCode
 }

@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Controleer dat de setupkeuzes geen uploadwachtwoord vragen - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de O-keuzes, gewiste selecties en de projectiesubkeuzes - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Verwijder Discord in de oorspronkelijke gebruikerssessie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-15 - Test de onafhankelijke PowerShell 7-keuze en standaardwaarde - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -171,19 +172,19 @@ Describe 'Choices are collected once before unattended setup' {
         Assert-MockCalled Select-JindaLanAddress -Times 0 -Exactly -Scope It
     }
 
-    It 'clears the earlier credential and user privacy choices when O is picked later' {
+    It 'clears the earlier user privacy choice when O is picked later without prompting for an upload credential' {
         Mock Test-JindaInteractiveConsole { $true }
-        Mock Get-JindaUploadCredential { throw 'No credential' }
+        Mock Get-JindaUploadCredential { throw 'The setup options must not read or ask for a credential' }
         Mock Get-JindaWindowsHelloAvailability { 'Available' }
-        foreach ($answer in @('y', 'y', 'n', 'n', 'o')) { $script:answers.Enqueue($answer) }
+        foreach ($answer in @('y', 'n', 'n', 'o')) { $script:answers.Enqueue($answer) }
         $options = Get-JindaSetupOptions -IncludeStartup
         $options.OnlyStep | Should Be 'InstallPowerShell7'
         $options.InstallPowerShell7 | Should Be $true
-        $options.SaveUploadCredential | Should Be $false
         $options.DisableRecommendationsAndOffers | Should Be $false
         $options.InstallTailscale | Should Be $false
         $options.OpenWin11Debloat | Should Be $false
-        $script:prompts.Count | Should Be 5
+        $script:prompts.Count | Should Be 4
+        Assert-MockCalled Get-JindaUploadCredential -Times 0 -Exactly -Scope It
     }
 
     It 'asks only which player to install after O at the projection group' {
