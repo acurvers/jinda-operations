@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Verstuur setup-logs via HTTPS naar Web Station - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Gebruik de DS218-share JindaLogs als standaard - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Exporteer setup-transcripts optioneel naar een NAS-share - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Bied systeembrede PowerShell 7 aan voor WinRM - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -24,8 +25,8 @@ after the optional software installation.
 .PARAMETER Keyboard
 USInternational (default) or US.
 .PARAMETER LogShare
-Existing UNC folder for copies of setup logs. Defaults to JindaLogs on the DS218 over Tailscale. JINDA_LOG_SHARE can override it.
-Uses the Windows account's existing SMB access and keeps the local transcript.
+Optional legacy SMB destination. By default setup uses the DS218 HTTPS uploader.
+The HTTPS upload uses a Windows-protected credential at %LOCALAPPDATA%\JindaOperations\JindaLogs.credential.xml.
 .PARAMETER RepairWinGet
 Repairs WinGet using Microsoft.WinGet.Client and checks its source before installing
 software. Only runs when this switch is specified and app installation is enabled.
@@ -81,7 +82,7 @@ param(
     [ValidateSet('US', 'USInternational')]
     [string]$Keyboard = 'USInternational',
     [switch]$RepairWinGet,
-    [string]$LogShare = $(if ($env:JINDA_LOG_SHARE) { $env:JINDA_LOG_SHARE } else { '\\a-curvers-ds218.tail2782e6.ts.net\JindaLogs' }),
+    [string]$LogShare = $env:JINDA_LOG_SHARE,
     [ValidateSet('Ask', 'Yes', 'No')][string]$RegisterWinGet = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallApps = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$RemoteDesktop = 'Ask',
@@ -206,6 +207,31 @@ function Invoke-JindaChildProcess {
     return $LASTEXITCODE
 }
 
+function Send-JindaSetupLog {
+    param([string]$Path, [string]$Name)
+
+    $credentialPath = Join-Path $env:LOCALAPPDATA 'JindaOperations\JindaLogs.credential.xml'
+    if (-not (Test-Path -LiteralPath $credentialPath -PathType Leaf)) {
+        throw 'No DS218 upload credential is configured for this Windows account.'
+    }
+    $credential = Import-Clixml -LiteralPath $credentialPath -ErrorAction Stop
+    if ($credential -isnot [pscredential] -or $credential.UserName -notmatch '^[A-Za-z0-9._-]+$') {
+        throw 'The DS218 upload credential is invalid.'
+    }
+    $pair = '{0}:{1}' -f $credential.UserName, $credential.GetNetworkCredential().Password
+    $authorization = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pair))
+    $curl = Get-Command -Name curl.exe -CommandType Application -ErrorAction Stop
+    $curlConfig = 'header = "Authorization: Basic {0}"' -f $authorization
+    $PSNativeCommandUseErrorActionPreference = $false
+    $status = $curlConfig | & $curl.Source --disable --config - --silent --output NUL --write-out '%{http_code}' `
+        --proto '=https' --noproxy '*' --resolve 'jinda-logs.ds218ac.synology.me:443:100.111.212.67' `
+        --connect-timeout 4 --max-time 25 --header "X-Jinda-Log: $Name" --data-binary "@$Path" `
+        'https://jinda-logs.ds218ac.synology.me/'
+    if ($LASTEXITCODE -ne 0 -or $status -ne '201') {
+        throw "DS218 log upload failed (curl $LASTEXITCODE, HTTP $status)."
+    }
+}
+
 function Copy-JindaSetupLog {
     param([string]$Path, [string]$Destination)
 
@@ -216,11 +242,12 @@ function Copy-JindaSetupLog {
         $addressLabel = if ($addresses) { ($addresses | Select-Object -First 4) -join '_' } else { 'no-ipv4' }
         $computer = $env:COMPUTERNAME -replace '[^a-zA-Z0-9._-]', '_'
         $name = '{0}-{1}-{2}-{3}' -f $computer, $addressLabel, ([guid]::NewGuid().ToString('N')), (Split-Path -Leaf $Path)
-        Copy-Item -LiteralPath $Path -Destination (Join-Path $Destination $name) -ErrorAction Stop
+        if ($Destination -eq 'DS218-HTTPS') { Send-JindaSetupLog -Path $Path -Name $name }
+        else { Copy-Item -LiteralPath $Path -Destination (Join-Path $Destination $name) -ErrorAction Stop }
         Write-Host "NAS log saved: $name"
     }
     catch {
-        Write-Warning "Could not copy the log to the NAS share. Local copy: $Path. $($_.Exception.Message)"
+        Write-Warning "Could not save the log on the DS218. Local copy: $Path. $($_.Exception.Message)"
     }
 }
 
@@ -901,6 +928,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
+    $logDestination = if ($LogShare) { $LogShare } else { 'DS218-HTTPS' }
     $startupLog = $null
     $startupTranscript = $false
     $exitCode = 1
@@ -908,14 +936,19 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($LogShare -and $LogShare -notmatch '^\\[a-zA-Z0-9.-]+\[^\/:*?"<>|]+(?:\[^\/:*?"<>|]+)*$') {
             throw 'LogShare must be an existing SMB UNC folder such as \\nas\share.'
         }
-        if ($LogShare -and -not $RuntimeReady -and -not $WhatIfPreference) {
-            $startupFolder = Join-Path $env:LOCALAPPDATA 'JindaOperations\Logs'
-            New-Item -ItemType Directory -Path $startupFolder -Force -ErrorAction Stop | Out-Null
-            $startupLog = Join-Path $startupFolder ("init-startup-{0}-{1}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $PID)
-            Start-Transcript -LiteralPath $startupLog -ErrorAction Stop | Out-Null
-            $startupTranscript = $true
+        if (-not $RuntimeReady -and -not $WhatIfPreference) {
+            try {
+                $startupFolder = Join-Path $env:LOCALAPPDATA 'JindaOperations\Logs'
+                New-Item -ItemType Directory -Path $startupFolder -Force -ErrorAction Stop | Out-Null
+                $startupLog = Join-Path $startupFolder ("init-startup-{0}-{1}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $PID)
+                Start-Transcript -LiteralPath $startupLog -ErrorAction Stop | Out-Null
+                $startupTranscript = $true
+            } catch {
+                $startupLog = $null
+                Write-Warning "Could not start the pre-UAC log: $($_.Exception.Message)"
+            }
         }
-        if (-not $RuntimeReady) { Write-Host "Jinda init 1.4.1 | Last modified: 2026-12-16 11:20:55 +01:00" }
+        if (-not $RuntimeReady) { Write-Host "Jinda init 1.5.0 | Last modified: 2026-12-16 11:27:35 +01:00" }
         if (-not $RuntimeReady -and -not $WhatIfPreference -and
             (Read-JindaYesNo -Prompt 'Turn off the six Windows Recommendations & offers settings for the current user?' -Choice $DisableRecommendationsAndOffers)) {
             Disable-JindaRecommendationsAndOffers
@@ -957,7 +990,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             Stop-Transcript | Out-Null
             $startupTranscript = $false
         }
-        $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -WhatIf:$WhatIfPreference -LogDestination $LogShare -Work {
+        $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -WhatIf:$WhatIfPreference -LogDestination $logDestination -Work {
             $setup = @{
                 Keyboard = $Keyboard
                 RepairWinGet = $RepairWinGet
@@ -993,7 +1026,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
     finally {
         if ($startupTranscript) { Stop-Transcript -ErrorAction SilentlyContinue | Out-Null }
-        if ($startupLog) { Copy-JindaSetupLog -Path $startupLog -Destination $LogShare }
+        if ($startupLog) { Copy-JindaSetupLog -Path $startupLog -Destination $logDestination }
     }
     exit $exitCode
 }

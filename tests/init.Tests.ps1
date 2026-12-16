@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de beveiligde HTTPS-logupload - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de export van setup-logs - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Bied systeembrede PowerShell 7 aan voor WinRM - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Voeg zes privacykeuzes voor het huidige profiel toe - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -596,6 +597,7 @@ Describe 'Initialization entry point forwards the repair switch' {
         Mock New-Item {}
         Mock Start-Transcript {}
         Mock Stop-Transcript {}
+        Mock Copy-JindaSetupLog {}
         $LogShare = ''
         $DisableRecommendationsAndOffers = 'No'
         Mock Disable-JindaRecommendationsAndOffers {}
@@ -757,5 +759,27 @@ Describe 'NAS setup transcript copy' {
         Mock Write-Warning {}
         Copy-JindaSetupLog -Path 'C:\Temp\init.log' -Destination '\\example-nas\logs'
         Assert-MockCalled Write-Warning -Times 1 -Exactly -Scope It -ParameterFilter { $Message -like '*Local copy: C:\Temp\init.log*' }
+    }
+}
+
+function Invoke-JindaTestLogCurl {
+    $script:logCurlConfiguration = @($input)
+    $script:logCurlArguments = $args
+    $global:LASTEXITCODE = 0
+    '201'
+}
+
+Describe 'DS218 HTTPS setup log upload' {
+    It 'provides Basic authentication through stdin and validates the endpoint result' {
+        Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like '*JindaLogs.credential.xml' }
+        Mock Import-Clixml {
+            [pscredential]::new('demo-test', (ConvertTo-SecureString 'mock-password' -AsPlainText -Force))
+        }
+        Mock Get-Command { [pscustomobject]@{ Source = 'Invoke-JindaTestLogCurl' } } -ParameterFilter { $Name -eq 'curl.exe' }
+        Send-JindaSetupLog -Path 'C:\Temp\init.log' -Name 'DEMO-test.log'
+        $script:logCurlConfiguration[0] | Should Be 'header = "Authorization: Basic ZGVtby10ZXN0Om1vY2stcGFzc3dvcmQ="'
+        ($script:logCurlArguments -join ' ') | Should Not Match 'mock-password|ZGVtby'
+        ($script:logCurlArguments -join ' ') | Should Match 'https://jinda-logs\.ds218ac\.synology\.me/'
+        ($script:logCurlArguments -contains '--insecure') | Should Be $false
     }
 }
