@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Laat O uitsluitend de gekozen installatiestap uitvoeren - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Vraag eenmalig om de NAS-uploadreferentie en bied Tailscale apart aan - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Gebruik HTTPS voor alle loguploads en bied Win11Debloat aan in een apart venster - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Verstuur setup-logs via HTTPS naar Web Station - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -28,6 +29,7 @@ Setup uploads logs over HTTPS to the DS218 and keeps a local copy. The uploader
 uses the Windows-protected credential at %LOCALAPPDATA%\JindaOperations\JindaLogs.credential.xml.
 If the credential is missing or unreadable, interactive setup offers to save it before elevation.
 Interactive setup can open Win11Debloat in a separate window without waiting for it.
+At each setup choice, O selects only that step and clears the earlier selections.
 .PARAMETER Keyboard
 USInternational (default) or US.
 .PARAMETER RepairWinGet
@@ -105,6 +107,7 @@ param(
     [ValidateSet('Not checked', 'Skipped', 'No desktop session', 'Already available', 'Unavailable', 'Settings opened', 'Error')]
     [string]$WindowsHelloStatus = 'Not checked',
     [Parameter(DontShow = $true)][switch]$RuntimeReady,
+    [Parameter(DontShow = $true)][string]$SetupPlan,
     [ValidateSet('Ask', 'Yes', 'No')][string]$DisableRecommendationsAndOffers = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$RemoveDiscord = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallProjectionPlayers = 'Ask',
@@ -230,11 +233,12 @@ function Get-JindaUploadCredential {
 }
 
 function Initialize-JindaUploadCredential {
+    param([ValidateSet('Ask', 'Yes', 'No')][string]$Choice = 'Ask')
     if (-not (Test-JindaInteractiveConsole)) { return }
     try { $null = Get-JindaUploadCredential; return }
     catch { Write-Verbose 'No usable DS218 upload credential was found.' }
 
-    if (-not (Read-JindaYesNo -Prompt 'Save the DS218 log upload username and password for this Windows account?')) { return }
+    if (-not (Read-JindaYesNo -Prompt 'Save the DS218 log upload username and password for this Windows account?' -Choice $Choice)) { return }
     $credential = Get-Credential -Message 'Enter the JindaLogs upload account for the DS218.'
     if (-not $credential) { return }
     if ($credential.UserName -notmatch '^[A-Za-z0-9._-]+$' -or $credential.Password.Length -eq 0) {
@@ -300,7 +304,8 @@ function Invoke-JindaManagedScript {
         [string[]]$ScriptArguments = @(),
         [switch]$RuntimeReady,
         [switch]$WindowsPowerShell,
-        [scriptblock]$Work
+        [scriptblock]$Work,
+        [switch]$LocalLogOnly
     )
     $ErrorActionPreference = 'Stop'
     # WhatIf causes no elevation, download, log creation or settings changes.
@@ -334,7 +339,7 @@ function Invoke-JindaManagedScript {
     finally {
         if ($transcriptStarted) {
             $null = Stop-Transcript -ErrorAction SilentlyContinue
-            Publish-JindaSetupLog -Path $logPath
+            if (-not $LocalLogOnly) { Publish-JindaSetupLog -Path $logPath }
         }
     }
 }
@@ -352,7 +357,12 @@ function Get-JindaWireGuardManagementAddress {
 function Test-JindaWinGetRegistrationNeeded {
     if (Get-Command -Name winget.exe -CommandType Application -ErrorAction SilentlyContinue) { return $false }
     if (Get-AppxPackage -Name Microsoft.DesktopAppInstaller -ErrorAction Stop) { return $false }
-    return [bool](Get-AppxPackage -AllUsers -Name Microsoft.DesktopAppInstaller -ErrorAction Stop)
+    try { return [bool](Get-AppxPackage -AllUsers -Name Microsoft.DesktopAppInstaller -ErrorAction Stop) }
+    catch {
+        # A standard account cannot enumerate other profiles. Offer registration rather than blocking setup before UAC.
+        if (-not (Test-JindaAdministrator)) { return $true }
+        throw
+    }
 }
 
 function Register-JindaExistingWinGet {
@@ -402,17 +412,43 @@ function Read-JindaYesNo {
     param(
         [string]$Prompt,
         [ValidateSet('Ask', 'Yes', 'No')][string]$Choice = 'Ask',
-        [bool]$Default = $false
+        [bool]$Default = $false,
+        [switch]$AllowOnly
     )
     if ($Choice -ne 'Ask') { return ($Choice -eq 'Yes') }
     $hint = if ($Default) { '[Y/n]' } else { '[y/N]' }
+    if ($AllowOnly) { $hint = $hint.Insert($hint.Length - 1, '/o') }
     while ($true) {
         $answer = ([string](Read-Host "$Prompt $hint")).Trim().ToLowerInvariant()
         if ($answer -eq '') { return $Default }
         if ($answer -in @('y', 'yes', 'j', 'ja')) { return $true }
         if ($answer -in @('n', 'no', 'nee')) { return $false }
-        Write-Host 'Please enter y or n.'
+        if ($AllowOnly -and $answer -in @('o', 'only', 'only this step')) { return 'Only' }
+        Write-Host $(if ($AllowOnly) { 'Please enter y, n or o.' } else { 'Please enter y or n.' })
     }
+}
+
+function Set-JindaOnlyStep {
+    param($Options, [string]$Step)
+
+    foreach ($property in $Options.PSObject.Properties) {
+        if ($property.Value -is [bool]) { $property.Value = $property.Name -eq $Step }
+    }
+    $Options.OnlyStep = $Step
+}
+
+function Read-JindaSetupChoice {
+    param(
+        $Options, [string]$Step, [string]$Prompt, [string]$Choice = 'Ask',
+        [bool]$Default = $false, [string]$WithinGroup
+    )
+    if ($Options.OnlyStep -and $Options.OnlyStep -ne $WithinGroup) { return }
+    $answer = Read-JindaYesNo -Prompt $Prompt -Choice $Choice -Default $Default -AllowOnly
+    if ('Only' -eq $answer) {
+        Set-JindaOnlyStep -Options $Options -Step $Step
+        Write-Host "Only this step will run. $Prompt"
+    }
+    else { $Options.$Step = [bool]$answer }
 }
 
 function Test-JindaInteractiveConsole {
@@ -837,51 +873,84 @@ function Get-JindaSetupOptions {
         [string]$InstallEssentialApps = 'Ask', [string]$CloseVSCodeForUpdate = 'Ask', [string]$InstallOptionalApps = 'Ask',
         [string]$InstallPowerShell7 = 'Ask',
         [string]$InstallProjectionPlayers = 'Ask', [string]$InstallYodeck = 'Ask', [string]$InstallXibo = 'Ask',
-        [string]$InstallClamAV = 'Ask', [string]$LockChromeDownloads = 'Ask', [string]$CheckWindowsUpdates = 'Ask'
+        [string]$InstallClamAV = 'Ask', [string]$LockChromeDownloads = 'Ask', [string]$CheckWindowsUpdates = 'Ask',
+        [switch]$IncludeStartup, [string]$DisableRecommendationsAndOffers = 'Ask',
+        [string]$WindowsHelloPin = 'Ask', [string]$InstallTailscale = 'Ask'
     )
-    Write-Host 'Choose the setup options now. Setup will then continue without further questions.'
+    $options = [pscustomobject]@{
+        OnlyStep = ''; SaveUploadCredential = $false; DisableRecommendationsAndOffers = $false
+        RemoveUserDiscord = $false; WindowsHelloPin = $false; InstallEssentialApps = $false
+        CloseVSCodeForUpdate = $false; InstallOptionalApps = $false; InstallPowerShell7 = $false
+        InstallProjectionPlayers = $false; InstallYodeck = $false; InstallXibo = $false; InstallClamAV = $false
+        RemoteDesktop = $false; PowerShellRemoting = $false; OpenSSH = $false; RemoveBundledApps = $false
+        RemoveDiscord = $false; LockChromeDownloads = $false; CheckWindowsUpdates = $false
+        InstallTailscale = $false; OpenWin11Debloat = $false; InstallWinRMPowerShell7 = $false
+        RegisterWinGet = $false; LanIPAddress = ''; LanInterfaceAlias = ''; LanPrefixLength = $null
+    }
+    Write-Host 'Choose the setup options. Use O to run only the current step.'
+    if ($IncludeStartup) {
+        if (Test-JindaInteractiveConsole) {
+            try { $null = Get-JindaUploadCredential }
+            catch { Read-JindaSetupChoice $options SaveUploadCredential 'Save the DS218 log upload username and password for this Windows account?' }
+        }
+        Read-JindaSetupChoice $options DisableRecommendationsAndOffers 'Turn off the six Windows Recommendations & offers settings for the current user?' -Choice $DisableRecommendationsAndOffers
+        if (-not $options.OnlyStep -and $RemoveDiscord -ne 'No' -and (Test-JindaDiscordInstalled -Scope user)) {
+            Read-JindaSetupChoice $options RemoveUserDiscord 'Uninstall Discord for the current Windows user?' -Choice $RemoveDiscord
+            $RemoveDiscord = if ($options.RemoveUserDiscord) { 'Yes' } else { 'No' }
+        }
+        if (-not $options.OnlyStep -and $WindowsHelloPin -ne 'No' -and (Test-JindaDesktopSession)) {
+            try {
+                if ((Get-JindaWindowsHelloAvailability) -eq 'NotConfiguredForUser') {
+                    Read-JindaSetupChoice $options WindowsHelloPin 'Set up a Windows Hello PIN for this Windows account?' -Choice $WindowsHelloPin
+                }
+            }
+            catch { Write-Warning "Could not check Windows Hello: $($_.Exception.Message)" }
+        }
+    }
+
     if ($InstallEssentialApps -eq 'Ask') { $InstallEssentialApps = $InstallApps }
     if ($InstallOptionalApps -eq 'Ask') { $InstallOptionalApps = $InstallApps }
-    $essential = Read-JindaYesNo -Prompt 'Install essential apps (TeamViewer, VS Code, Everything, Notepad++, Chrome, LastPass and Git Bash)?' -Choice $InstallEssentialApps -Default $true
-    $closeVSCode = $false
-    if ($essential -and ($CloseVSCodeForUpdate -ne 'Ask' -or (Test-JindaDesktopSession))) {
-        $closeVSCode = Read-JindaYesNo -Prompt 'Stop VS Code if needed for update?' -Choice $CloseVSCodeForUpdate -Default $true
+    Read-JindaSetupChoice $options InstallEssentialApps 'Install essential apps (TeamViewer, VS Code, Everything, Notepad++, Chrome, LastPass and Git Bash)?' -Choice $InstallEssentialApps -Default $true
+    if (-not $options.OnlyStep -and $options.InstallEssentialApps -and ($CloseVSCodeForUpdate -ne 'Ask' -or (Test-JindaDesktopSession))) {
+        Read-JindaSetupChoice $options CloseVSCodeForUpdate 'Stop VS Code if needed for update?' -Choice $CloseVSCodeForUpdate -Default $true
     }
-    $optional = Read-JindaYesNo -Prompt 'Install optional apps?' -Choice $InstallOptionalApps
-    $powerShell7 = Read-JindaYesNo -Prompt 'Install or update PowerShell 7?' -Choice $InstallPowerShell7
-    $yodeck = $false
-    $xibo = $false
-    if (Read-JindaYesNo -Prompt 'Install projection players?' -Choice $InstallProjectionPlayers) {
-        $yodeck = Read-JindaYesNo -Prompt 'Install Yodeck Player?' -Choice $InstallYodeck
-        $xibo = Read-JindaYesNo -Prompt 'Install Xibo Player?' -Choice $InstallXibo
+    Read-JindaSetupChoice $options InstallOptionalApps 'Install optional apps?' -Choice $InstallOptionalApps
+    Read-JindaSetupChoice $options InstallPowerShell7 'Install or update PowerShell 7?' -Choice $InstallPowerShell7
+    Read-JindaSetupChoice $options InstallProjectionPlayers 'Install projection players?' -Choice $InstallProjectionPlayers
+    if ($options.InstallProjectionPlayers) {
+        Read-JindaSetupChoice $options InstallYodeck 'Install Yodeck Player?' -Choice $InstallYodeck -WithinGroup InstallProjectionPlayers
+        Read-JindaSetupChoice $options InstallXibo 'Install Xibo Player?' -Choice $InstallXibo -WithinGroup InstallProjectionPlayers
     }
-    $clamAV = Read-JindaYesNo -Prompt 'Install ClamAV for on-demand scans?' -Choice $InstallClamAV
-    $rdp = Read-JindaYesNo -Prompt 'Enable Remote Desktop (RDP) on the LAN? (N = skip; leave existing settings unchanged)' -Choice $RemoteDesktop
-    $winrm = Read-JindaYesNo -Prompt 'Enable PowerShell remoting (WinRM) on the LAN? (N = skip; leave existing settings unchanged)' -Choice $PowerShellRemoting
-    $ssh = Read-JindaYesNo -Prompt 'Install OpenSSH for the selected LAN and authorize the salon SSH key for local users? (N = skip)' -Choice $OpenSSH
-    $removeApps = Read-JindaYesNo -Prompt 'Uninstall unwanted apps?' -Choice $RemoveBundledApps
-    $uninstallDiscord = $false
-    if ($RemoveDiscord -ne 'No' -and (Test-JindaDiscordInstalled)) {
-        $uninstallDiscord = Read-JindaYesNo -Prompt 'Uninstall Discord?' -Choice $RemoveDiscord
+    Read-JindaSetupChoice $options InstallClamAV 'Install ClamAV for on-demand scans?' -Choice $InstallClamAV
+    Read-JindaSetupChoice $options RemoteDesktop 'Enable Remote Desktop (RDP) on the LAN?' -Choice $RemoteDesktop
+    Read-JindaSetupChoice $options PowerShellRemoting 'Enable PowerShell remoting (WinRM) on the LAN?' -Choice $PowerShellRemoting
+    Read-JindaSetupChoice $options OpenSSH 'Install OpenSSH for the selected LAN and authorize the salon SSH key for local users?' -Choice $OpenSSH
+    Read-JindaSetupChoice $options RemoveBundledApps 'Uninstall unwanted apps?' -Choice $RemoveBundledApps
+    if (-not $options.OnlyStep -and $RemoveDiscord -ne 'No' -and (Test-JindaDiscordInstalled)) {
+        Read-JindaSetupChoice $options RemoveDiscord 'Uninstall Discord?' -Choice $RemoveDiscord
     }
-    $lockDownloads = Read-JindaYesNo -Prompt 'Restrict Chrome downloads to the Downloads folder?' -Choice $LockChromeDownloads -Default $true
-    $checkUpdates = Read-JindaYesNo -Prompt 'Check for Windows updates?' -Choice $CheckWindowsUpdates
-    $lan = $null
-    if ($rdp -or $winrm -or $ssh) { $lan = Select-JindaLanAddress -Address $LanIPAddress }
-    [pscustomobject]@{
-        InstallEssentialApps = $essential; InstallOptionalApps = $optional
-        InstallPowerShell7 = $powerShell7
-        CloseVSCodeForUpdate = $closeVSCode
-        InstallYodeck = $yodeck; InstallXibo = $xibo
-        InstallClamAV = $clamAV
-        RemoteDesktop = $rdp; PowerShellRemoting = $winrm
-        OpenSSH = $ssh; RemoveBundledApps = $removeApps
-        RemoveDiscord = $uninstallDiscord
-        LockChromeDownloads = $lockDownloads
-        CheckWindowsUpdates = $checkUpdates
-        LanIPAddress = [string]$lan.IPAddress
-        LanInterfaceAlias = $lan.InterfaceAlias
-        LanPrefixLength = $lan.PrefixLength
+    Read-JindaSetupChoice $options LockChromeDownloads 'Restrict Chrome downloads to the Downloads folder?' -Choice $LockChromeDownloads -Default $true
+    Read-JindaSetupChoice $options CheckWindowsUpdates 'Check for Windows updates?' -Choice $CheckWindowsUpdates
+    if ($IncludeStartup -and -not $options.OnlyStep) {
+        if ($InstallTailscale -ne 'Ask' -or (Test-JindaInteractiveConsole)) {
+            Read-JindaSetupChoice $options InstallTailscale 'Install Tailscale if needed and sign in before uploading DS218 logs?' -Choice $InstallTailscale
+        }
+        if (-not $options.OnlyStep -and (Test-JindaDesktopSession)) {
+            Read-JindaSetupChoice $options OpenWin11Debloat 'Open the interactive Win11Debloat tool in a separate window?'
+        }
+    }
+    if (-not $IncludeStartup) { Set-JindaSetupLan -Options $options -Address $LanIPAddress }
+    return $options
+}
+
+function Set-JindaSetupLan {
+    param($Options, [string]$Address)
+
+    if ($Options.RemoteDesktop -or $Options.PowerShellRemoting -or $Options.OpenSSH) {
+        $lan = Select-JindaLanAddress -Address $Address
+        $Options.LanIPAddress = [string]$lan.IPAddress
+        $Options.LanInterfaceAlias = $lan.InterfaceAlias
+        $Options.LanPrefixLength = $lan.PrefixLength
     }
 }
 
@@ -905,6 +974,46 @@ function Install-JindaWinRMPowerShell7 {
     }
     if ($code -ne 0) { return 3010 }
     return 0
+}
+
+function Resolve-JindaSetupDependencies {
+    param($Options, [string]$RegisterWinGet = 'Ask', [switch]$AllowOnly)
+
+    $Options | Add-Member -NotePropertyName InstallWinRMPowerShell7 -NotePropertyValue $false -Force
+    $Options | Add-Member -NotePropertyName RegisterWinGet -NotePropertyValue $false -Force
+    if ($Options.PowerShellRemoting -and -not (Test-JindaSystemPowerShell7)) {
+        if (Test-JindaInteractiveConsole) {
+            $answer = Read-JindaYesNo -Prompt 'Install the system-wide 64-bit PowerShell 7 MSI required for WinRM?' -AllowOnly:($AllowOnly -and -not $Options.OnlyStep)
+            if ('Only' -eq $answer) { Set-JindaOnlyStep -Options $Options -Step InstallWinRMPowerShell7 }
+            else { $Options.InstallWinRMPowerShell7 = [bool]$answer }
+        }
+        if (-not $Options.InstallWinRMPowerShell7) {
+            Write-Warning 'WinRM skipped because system-wide PowerShell 7 is unavailable and its installation was not selected.'
+            $Options.PowerShellRemoting = $false
+        }
+    }
+
+    $needsWinGet = $Options.InstallWinRMPowerShell7 -or $Options.InstallEssentialApps -or $Options.InstallOptionalApps -or
+        $Options.InstallPowerShell7 -or $Options.InstallClamAV -or $Options.RemoveDiscord -or $Options.RemoveUserDiscord -or
+        $Options.OnlyStep -eq 'CloseVSCodeForUpdate'
+    if ($needsWinGet -and (Test-JindaWinGetRegistrationNeeded)) {
+        if ($RegisterWinGet -ne 'Ask' -or (Test-JindaInteractiveConsole)) {
+            $answer = Read-JindaYesNo -Prompt 'Register WinGet for this Windows account?' -Choice $RegisterWinGet -Default $true -AllowOnly:($AllowOnly -and -not $Options.OnlyStep)
+            if ('Only' -eq $answer) { Set-JindaOnlyStep -Options $Options -Step RegisterWinGet }
+            else { $Options.RegisterWinGet = [bool]$answer }
+        }
+        if (-not $Options.RegisterWinGet) {
+            Write-Warning 'WinGet registration was not selected. Skipping the steps that need it.'
+            if ($Options.InstallWinRMPowerShell7) {
+                $Options.InstallWinRMPowerShell7 = $false
+                $Options.PowerShellRemoting = $false
+            }
+            foreach ($step in @('InstallEssentialApps', 'InstallOptionalApps', 'InstallPowerShell7', 'InstallClamAV',
+                'CloseVSCodeForUpdate', 'RemoveDiscord', 'RemoveUserDiscord')) {
+                if ($Options.PSObject.Properties[$step]) { $Options.$step = $false }
+            }
+        }
+    }
 }
 
 function Invoke-JindaInitialization {
@@ -933,7 +1042,8 @@ function Invoke-JindaInitialization {
         [ValidateSet('Ask', 'Yes', 'No')][string]$InstallXibo = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$InstallClamAV = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$LockChromeDownloads = 'Ask',
-        [ValidateSet('Ask', 'Yes', 'No')][string]$CheckWindowsUpdates = 'Ask'
+        [ValidateSet('Ask', 'Yes', 'No')][string]$CheckWindowsUpdates = 'Ask',
+        $SetupOptions
     )
 
     $ErrorActionPreference = 'Stop'
@@ -941,65 +1051,53 @@ function Invoke-JindaInitialization {
 
     Write-JindaWindowsVersion
 
-    # The start command downloads one complete source archive. Children never prompt.
-    $choices = @{
-        InstallApps = $InstallApps
-        InstallEssentialApps = $InstallEssentialApps
-        CloseVSCodeForUpdate = $CloseVSCodeForUpdate
-        InstallOptionalApps = $InstallOptionalApps
-        InstallPowerShell7 = $InstallPowerShell7
-        InstallProjectionPlayers = $InstallProjectionPlayers
-        InstallYodeck = $InstallYodeck
-        InstallXibo = $InstallXibo
-        InstallClamAV = $InstallClamAV
-        RemoteDesktop = $RemoteDesktop
-        PowerShellRemoting = $PowerShellRemoting
-        OpenSSH = $OpenSSH
-        RemoveBundledApps = $RemoveBundledApps
-        RemoveDiscord = $RemoveDiscord
-        LockChromeDownloads = $LockChromeDownloads
-        CheckWindowsUpdates = $CheckWindowsUpdates
-        LanIPAddress = $LanIPAddress
-    }
-    $options = Get-JindaSetupOptions @choices
-    $configureUploadTailscale = $InstallTailscale -eq 'Yes'
-    if ($InstallTailscale -eq 'Ask' -and (Test-JindaInteractiveConsole)) {
-        $configureUploadTailscale = Read-JindaYesNo -Prompt 'Install Tailscale if needed and sign in before uploading DS218 logs?'
-    }
-    $openWin11Debloat = (Test-JindaDesktopSession) -and
-        (Read-JindaYesNo -Prompt 'Open the interactive Win11Debloat tool in a separate window?')
-    $installWinRMPowerShell7 = $false
-    if ($options.PowerShellRemoting -and -not (Test-JindaSystemPowerShell7)) {
-        if (Test-JindaInteractiveConsole) {
-            $installWinRMPowerShell7 = Read-JindaYesNo -Prompt 'Install the system-wide 64-bit PowerShell 7 MSI required for WinRM?'
+    $options = $SetupOptions
+    if (-not $options) {
+        # A direct function caller may omit the already collected setup plan.
+        $choices = @{
+            InstallApps = $InstallApps
+            InstallEssentialApps = $InstallEssentialApps
+            CloseVSCodeForUpdate = $CloseVSCodeForUpdate
+            InstallOptionalApps = $InstallOptionalApps
+            InstallPowerShell7 = $InstallPowerShell7
+            InstallProjectionPlayers = $InstallProjectionPlayers
+            InstallYodeck = $InstallYodeck
+            InstallXibo = $InstallXibo
+            InstallClamAV = $InstallClamAV
+            RemoteDesktop = $RemoteDesktop
+            PowerShellRemoting = $PowerShellRemoting
+            OpenSSH = $OpenSSH
+            RemoveBundledApps = $RemoveBundledApps
+            RemoveDiscord = $RemoveDiscord
+            LockChromeDownloads = $LockChromeDownloads
+            CheckWindowsUpdates = $CheckWindowsUpdates
+            LanIPAddress = $LanIPAddress
         }
-        if (-not $installWinRMPowerShell7) {
-            Write-Warning 'WinRM skipped because system-wide PowerShell 7 is unavailable and its installation was not selected.'
-            $options.PowerShellRemoting = $false
+        $options = Get-JindaSetupOptions @choices
+        $configureUploadTailscale = $InstallTailscale -eq 'Yes'
+        if ($InstallTailscale -eq 'Ask' -and (Test-JindaInteractiveConsole)) {
+            $configureUploadTailscale = Read-JindaYesNo -Prompt 'Install Tailscale if needed and sign in before uploading DS218 logs?'
         }
+        $openWin11Debloat = (Test-JindaDesktopSession) -and
+            (Read-JindaYesNo -Prompt 'Open the interactive Win11Debloat tool in a separate window?')
+        Resolve-JindaSetupDependencies -Options $options -RegisterWinGet $RegisterWinGet
+    } else {
+        $configureUploadTailscale = $options.InstallTailscale
+        $openWin11Debloat = $options.OpenWin11Debloat
     }
-    $registerExistingWinGet = $false
-    $wingetAppsRequested = $installWinRMPowerShell7 -or $options.InstallEssentialApps -or $options.InstallOptionalApps -or $options.InstallPowerShell7 -or $options.InstallClamAV
-    if ($wingetAppsRequested -and (Test-JindaWinGetRegistrationNeeded)) {
-        if ($RegisterWinGet -ne 'Ask' -or (Test-JindaInteractiveConsole)) {
-            $registerExistingWinGet = Read-JindaYesNo -Prompt 'Register WinGet for this Windows account?' -Choice $RegisterWinGet -Default $true
-        }
-        if (-not $registerExistingWinGet) {
-            Write-Warning 'WinGet registration was not selected. Skipping WinGet apps and continuing setup.'
-            if ($installWinRMPowerShell7) {
-                $installWinRMPowerShell7 = $false
-                $options.PowerShellRemoting = $false
-            }
-            $options.InstallEssentialApps = $false
-            $options.InstallOptionalApps = $false
-            $options.InstallPowerShell7 = $false
-            $options.InstallClamAV = $false
-            $options.CloseVSCodeForUpdate = $false
-        }
-    }
+    $onlyStep = $options.OnlyStep
+    $installWinRMPowerShell7 = $options.InstallWinRMPowerShell7
+    $registerExistingWinGet = $options.RegisterWinGet
     $installAppsSelected = $options.InstallEssentialApps -or $options.InstallOptionalApps
+    $closeVSCodeOnly = $onlyStep -eq 'CloseVSCodeForUpdate' -and $options.CloseVSCodeForUpdate
     $wingetAppsSelected = $installWinRMPowerShell7 -or $installAppsSelected -or $options.InstallPowerShell7 -or $options.InstallClamAV
-    $installSoftwareSelected = $installAppsSelected -or $options.InstallPowerShell7 -or $options.InstallClamAV -or $options.InstallYodeck -or $options.InstallXibo -or $options.OpenSSH
+    $installSoftwareSelected = $installAppsSelected -or $options.InstallPowerShell7 -or $options.InstallClamAV -or $options.InstallYodeck -or $options.InstallXibo -or $options.OpenSSH -or $closeVSCodeOnly
+    $configureWindows = -not $onlyStep -or $options.RemoteDesktop -or $options.PowerShellRemoting -or $options.RemoveBundledApps -or $options.LockChromeDownloads
+    if ($onlyStep -and -not ($installSoftwareSelected -or $configureWindows -or $installWinRMPowerShell7 -or
+        $registerExistingWinGet -or $configureUploadTailscale -or $openWin11Debloat -or $options.RemoveDiscord -or $options.CheckWindowsUpdates)) {
+        Write-Host 'The selected step was skipped.'
+        return 0
+    }
 
     $selectedActions = [ordered]@{
         'Install essential apps' = $options.InstallEssentialApps
@@ -1020,29 +1118,34 @@ function Invoke-JindaInitialization {
         'Restrict Chrome downloads to the Downloads folder' = $options.LockChromeDownloads
         'Check for Windows updates' = $options.CheckWindowsUpdates
         'Register WinGet for this Windows account' = $registerExistingWinGet
-        'Repair WinGet' = ($RepairWinGet -and $wingetAppsSelected)
+        'Repair WinGet' = ($RepairWinGet -and $wingetAppsSelected -and -not $onlyStep)
     }
     Write-Host ''
     Write-Host 'Setup choices'
     foreach ($action in $selectedActions.GetEnumerator()) {
+        if ($onlyStep -and -not $action.Value) { continue }
         $answer = if ($action.Value) { 'Yes' } else { 'No' }
         Write-Host "  $($action.Key): $answer"
     }
-    Write-Host "  Keyboard: $Keyboard"
-    Write-Host "  Windows Hello: $WindowsHelloStatus"
+    if (-not $onlyStep) {
+        Write-Host "  Keyboard: $Keyboard"
+        Write-Host "  Windows Hello: $WindowsHelloStatus"
+    }
     if ($options.LanIPAddress) {
         Write-Host ('  LAN for remote access: {0} - {1}/{2}' -f $options.LanInterfaceAlias, $options.LanIPAddress, $options.LanPrefixLength)
     }
     Write-Host ''
 
-    if ($SshPublicKey -and -not $options.OpenSSH) {
+    if ($SshPublicKey -and -not $options.OpenSSH -and -not $onlyStep) {
         throw 'Select OpenSSH when providing -SshPublicKey.'
     }
     $folder = $PSScriptRoot
     $install = Join-Path $folder 'install-software.ps1'
     $config = Join-Path $folder 'set-windows-english.ps1'
-    $requiredScripts = @($config)
-    if ($installSoftwareSelected) { $requiredScripts = @($install, $config, (Join-Path $folder 'skip-apps.conf')) }
+    $requiredScripts = @()
+    if ($installSoftwareSelected) { $requiredScripts += $install }
+    if ($configureWindows) { $requiredScripts += $config }
+    if ($installSoftwareSelected -and -not $closeVSCodeOnly) { $requiredScripts += Join-Path $folder 'skip-apps.conf' }
     foreach ($path in $requiredScripts) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
             throw "Incomplete script package: $path is missing. Use the new startup command from the GitHub README."
@@ -1053,24 +1156,27 @@ function Invoke-JindaInitialization {
     $tailscaleCode = 0
     if ($configureUploadTailscale) {
         try { $tailscaleCode = Initialize-JindaUploadTailscale }
-        catch { Write-Warning "Tailscale setup failed. Setup will continue: $($_.Exception.Message)" }
+        catch {
+            if ($onlyStep) { throw }
+            Write-Warning "Tailscale setup failed. Setup will continue: $($_.Exception.Message)"
+        }
     }
 
+    if ($registerExistingWinGet -and (-not $SetupOptions -or (Test-JindaWinGetRegistrationNeeded))) { Register-JindaExistingWinGet }
     if ($options.RemoveDiscord) { Uninstall-JindaDiscord }
-
-    if ($registerExistingWinGet) { Register-JindaExistingWinGet }
-    if ($RepairWinGet -and $wingetAppsSelected) { Repair-JindaWinGet }
+    if ($RepairWinGet -and $wingetAppsSelected -and -not $onlyStep) { Repair-JindaWinGet }
 
     $winrmPowerShellCode = 0
     if ($installWinRMPowerShell7) {
         try {
             $winrmPowerShellCode = Install-JindaWinRMPowerShell7
-            if ($winrmPowerShellCode -eq 3010 -or -not (Test-JindaSystemPowerShell7)) {
+            if ($options.PowerShellRemoting -and ($winrmPowerShellCode -eq 3010 -or -not (Test-JindaSystemPowerShell7))) {
                 Write-Warning 'WinRM skipped. Once the system-wide PowerShell 7 MSI is ready, run setup again to enable WinRM.'
                 $options.PowerShellRemoting = $false
             }
         }
         catch {
+            if ($onlyStep -eq 'InstallWinRMPowerShell7') { throw }
             Write-Warning "WinRM skipped because PowerShell 7 installation failed: $($_.Exception.Message)"
             $options.PowerShellRemoting = $false
         }
@@ -1093,33 +1199,43 @@ function Invoke-JindaInitialization {
         if ($options.InstallXibo) { $installArguments += '-InstallXibo' }
         if ($options.InstallClamAV) { $installArguments += '-InstallClamAV' }
         if ($options.CloseVSCodeForUpdate) { $installArguments += '-CloseVSCodeForUpdate' }
-        Write-Host 'Step 1/2: installing the selected software components.'
+        if ($closeVSCodeOnly) { $installArguments += '-CloseVSCodeForUpdateOnly' }
+        if ($onlyStep) { $installArguments += '-SelectedStepsOnly' }
+        Write-Host 'Running the selected software steps.'
         $installCode = Invoke-JindaChildProcess -Executable (Get-JindaPowerShell) -ScriptPath $install -ScriptArguments $installArguments -NonInteractive
         if ($installCode -notin @(0, 3010)) { throw "Software installation failed (exit code $installCode). Configuration has not started." }
     }
-    elseif (-not $wingetAppsSelected) { Write-Host 'Software installation and any WinGet repair have been skipped as requested.' }
+    elseif (-not $onlyStep -and -not $wingetAppsSelected) { Write-Host 'Software installation and any WinGet repair have been skipped as requested.' }
 
     # Let software installation and the optional bundled-app removal finish before Win11Debloat can modify apps.
     if ($openWin11Debloat -and -not $options.RemoveBundledApps) { Start-JindaWin11Debloat }
 
-    # PowerShell may have just been installed or upgraded; select it again.
-    Write-Host 'Step 2/2: configuring Windows.'
-    $configArguments = @('-Keyboard', $Keyboard)
-    if ($options.RemoteDesktop) { $configArguments += '-EnableRemoteDesktop' }
-    if ($options.PowerShellRemoting) { $configArguments += '-EnableWinRM' }
-    if ($options.RemoveBundledApps) { $configArguments += '-RemoveBundledApps' }
-    if ($options.LockChromeDownloads) { $configArguments += '-LockChromeDownloads' }
-    if ($options.RemoteDesktop -or $options.PowerShellRemoting) {
-        $configArguments += @('-LanIPAddress', $options.LanIPAddress)
+    $configCode = 0
+    if (-not $onlyStep -or $options.RemoteDesktop -or $options.PowerShellRemoting -or $options.RemoveBundledApps -or $options.LockChromeDownloads) {
+        # PowerShell may have just been installed or upgraded; select it again.
+        Write-Host 'Configuring Windows.'
+        $configArguments = @('-Keyboard', $Keyboard)
+        if ($onlyStep) { $configArguments += '-SelectedStepsOnly' }
+        if ($options.RemoteDesktop) { $configArguments += '-EnableRemoteDesktop' }
+        if ($options.PowerShellRemoting) { $configArguments += '-EnableWinRM' }
+        if ($options.RemoveBundledApps) { $configArguments += '-RemoveBundledApps' }
+        if ($options.LockChromeDownloads) { $configArguments += '-LockChromeDownloads' }
+        if ($options.RemoteDesktop -or $options.PowerShellRemoting) {
+            $configArguments += @('-LanIPAddress', $options.LanIPAddress)
+        }
+        $configCode = Invoke-JindaChildProcess -Executable (Get-JindaPowerShell) -ScriptPath $config -ScriptArguments $configArguments -NonInteractive
+        if ($configCode -notin @(0, 3010)) { throw "Windows configuration failed (exit code $configCode)." }
     }
-    $configCode = Invoke-JindaChildProcess -Executable (Get-JindaPowerShell) -ScriptPath $config -ScriptArguments $configArguments -NonInteractive
-    if ($configCode -notin @(0, 3010)) { throw "Windows configuration failed (exit code $configCode)." }
     if ($openWin11Debloat -and $options.RemoveBundledApps) { Start-JindaWin11Debloat }
 
     Write-Host ''
-    Write-JindaWindowsUpdateStatus -CheckForUpdates:$options.CheckWindowsUpdates
-    Write-Host ''
-    Write-JindaWindowsVersion -IncludeSupport
+    if (-not $onlyStep -or $options.CheckWindowsUpdates) {
+        Write-JindaWindowsUpdateStatus -CheckForUpdates:$options.CheckWindowsUpdates
+    }
+    if (-not $onlyStep) {
+        Write-Host ''
+        Write-JindaWindowsVersion -IncludeSupport
+    }
 
     if ($tailscaleCode -eq 3010 -or $winrmPowerShellCode -eq 3010 -or $installCode -eq 3010 -or $configCode -eq 3010) {
         Write-Host 'Jinda setup completed. Restart Windows to apply the changes.'
@@ -1133,12 +1249,24 @@ function Invoke-JindaInitialization {
 if ($MyInvocation.InvocationName -ne '.') {
     $startupLog = $null
     $startupTranscript = $false
+    $options = $null
     $exitCode = 1
     try {
-        if (-not $RuntimeReady) { Write-Host "Jinda init 1.7.0 | Last modified: 2026-12-16 12:31:06 +01:00" }
-        if (-not $RuntimeReady -and -not $WhatIfPreference) {
-            try { Initialize-JindaUploadCredential }
-            catch { Write-Warning "Could not save the DS218 upload credential: $($_.Exception.Message)" }
+        if (-not $RuntimeReady) { Write-Host "Jinda init 1.8.0 | Last modified: 2026-12-16 12:46:08 +01:00" }
+        if ($WhatIfPreference) {
+            $exitCode = Invoke-JindaInitialization -WhatIf
+        } elseif (-not $RuntimeReady) {
+            $choiceArguments = @{}
+            foreach ($name in (Get-Command Get-JindaSetupOptions).Parameters.Keys) {
+                if ($PSBoundParameters.ContainsKey($name)) { $choiceArguments[$name] = $PSBoundParameters[$name] }
+            }
+            $options = Get-JindaSetupOptions @choiceArguments -IncludeStartup
+            Resolve-JindaSetupDependencies -Options $options -RegisterWinGet $RegisterWinGet -AllowOnly
+            Set-JindaSetupLan -Options $options -Address $LanIPAddress
+            if ($options.SaveUploadCredential) {
+                try { Initialize-JindaUploadCredential -Choice Yes }
+                catch { Write-Warning "Could not save the DS218 upload credential: $($_.Exception.Message)" }
+            }
             try {
                 $startupFolder = Join-Path $env:LOCALAPPDATA 'JindaOperations\Logs'
                 New-Item -ItemType Directory -Path $startupFolder -Force -ErrorAction Stop | Out-Null
@@ -1149,75 +1277,33 @@ if ($MyInvocation.InvocationName -ne '.') {
                 $startupLog = $null
                 Write-Warning "Could not start the pre-UAC log: $($_.Exception.Message)"
             }
-        }
-        if (-not $RuntimeReady -and -not $WhatIfPreference -and
-            (Read-JindaYesNo -Prompt 'Turn off the six Windows Recommendations & offers settings for the current user?' -Choice $DisableRecommendationsAndOffers)) {
-            Disable-JindaRecommendationsAndOffers
-        }
-        if (-not $RuntimeReady -and -not $WhatIfPreference -and $RemoveDiscord -ne 'No' -and
-            (Test-JindaDiscordInstalled -Scope user)) {
-            if (Read-JindaYesNo -Prompt 'Uninstall Discord for the current Windows user?' -Choice $RemoveDiscord) {
+            if ($options.DisableRecommendationsAndOffers) { Disable-JindaRecommendationsAndOffers }
+            if ($options.RemoveUserDiscord) {
+                if ($options.RegisterWinGet -and (Test-JindaWinGetRegistrationNeeded)) { Register-JindaExistingWinGet }
                 Uninstall-JindaDiscord -Scope user
-                $RemoveDiscord = 'Yes'
-            } else {
-                $RemoveDiscord = 'No'
             }
+            if ($options.WindowsHelloPin) { $WindowsHelloStatus = Invoke-JindaWindowsHelloPinSetup -Choice Yes }
+        } else {
+            if (-not $SetupPlan) { throw 'Relaunch setup from its normal start command to select the options first.' }
+            $options = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($SetupPlan)) | ConvertFrom-Json -ErrorAction Stop
         }
-        # Keep PIN enrollment in the original desktop user's context before any UAC relaunch.
-        if (-not $RuntimeReady) {
-            $pinSetupStatus = Invoke-JindaWindowsHelloPinSetup -Choice $WindowsHelloPin -WhatIf:$WhatIfPreference
-            if ($pinSetupStatus) { $WindowsHelloStatus = $pinSetupStatus }
-        }
-        $scriptArguments = @('-Keyboard', $Keyboard, '-InstallApps', $InstallApps, '-RemoteDesktop', $RemoteDesktop, '-PowerShellRemoting', $PowerShellRemoting, '-OpenSSH', $OpenSSH)
-        if ($WindowsHelloStatus -ne 'Not checked') { $scriptArguments += @('-WindowsHelloStatus', $WindowsHelloStatus) }
-        if ($InstallEssentialApps -ne 'Ask') { $scriptArguments += @('-InstallEssentialApps', $InstallEssentialApps) }
-        if ($CloseVSCodeForUpdate -ne 'Ask') { $scriptArguments += @('-CloseVSCodeForUpdate', $CloseVSCodeForUpdate) }
-        if ($InstallOptionalApps -ne 'Ask') { $scriptArguments += @('-InstallOptionalApps', $InstallOptionalApps) }
-        if ($InstallPowerShell7 -ne 'Ask') { $scriptArguments += @('-InstallPowerShell7', $InstallPowerShell7) }
-        if ($InstallTailscale -ne 'Ask') { $scriptArguments += @('-InstallTailscale', $InstallTailscale) }
-        if ($InstallProjectionPlayers -ne 'Ask') { $scriptArguments += @('-InstallProjectionPlayers', $InstallProjectionPlayers) }
-        if ($InstallYodeck -ne 'Ask') { $scriptArguments += @('-InstallYodeck', $InstallYodeck) }
-        if ($InstallXibo -ne 'Ask') { $scriptArguments += @('-InstallXibo', $InstallXibo) }
-        if ($InstallClamAV -ne 'Ask') { $scriptArguments += @('-InstallClamAV', $InstallClamAV) }
-        if ($RemoveBundledApps -ne 'Ask') { $scriptArguments += @('-RemoveBundledApps', $RemoveBundledApps) }
-        if ($RemoveDiscord -ne 'Ask') { $scriptArguments += @('-RemoveDiscord', $RemoveDiscord) }
-        if ($LockChromeDownloads -ne 'Ask') { $scriptArguments += @('-LockChromeDownloads', $LockChromeDownloads) }
-        if ($CheckWindowsUpdates -ne 'Ask') { $scriptArguments += @('-CheckWindowsUpdates', $CheckWindowsUpdates) }
-        if ($RepairWinGet) { $scriptArguments += '-RepairWinGet' }
-        if ($RegisterWinGet -ne 'Ask') { $scriptArguments += @('-RegisterWinGet', $RegisterWinGet) }
-        if ($LanIPAddress) { $scriptArguments += @('-LanIPAddress', $LanIPAddress) }
-        if ($SshPublicKey) { $scriptArguments += @('-SshPublicKey', $SshPublicKey) }
         if ($startupTranscript) {
             Stop-Transcript | Out-Null
             $startupTranscript = $false
         }
-        $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -WhatIf:$WhatIfPreference -Work {
-            $setup = @{
-                Keyboard = $Keyboard
-                RepairWinGet = $RepairWinGet
-                RegisterWinGet = $RegisterWinGet
-                InstallApps = $InstallApps
-                InstallEssentialApps = $InstallEssentialApps
-                CloseVSCodeForUpdate = $CloseVSCodeForUpdate
-                InstallOptionalApps = $InstallOptionalApps
-                InstallPowerShell7 = $InstallPowerShell7
-                InstallTailscale = $InstallTailscale
-                InstallProjectionPlayers = $InstallProjectionPlayers
-                InstallYodeck = $InstallYodeck
-                InstallXibo = $InstallXibo
-                InstallClamAV = $InstallClamAV
-                RemoteDesktop = $RemoteDesktop
-                PowerShellRemoting = $PowerShellRemoting
-                OpenSSH = $OpenSSH
-                RemoveBundledApps = $RemoveBundledApps
-                RemoveDiscord = $RemoveDiscord
-                LockChromeDownloads = $LockChromeDownloads
-                CheckWindowsUpdates = $CheckWindowsUpdates
-                LanIPAddress = $LanIPAddress
-                SshPublicKey = $SshPublicKey
-                WindowsHelloStatus = $WindowsHelloStatus
+        if ($options) {
+            if ($options.OnlyStep -in @('SaveUploadCredential', 'DisableRecommendationsAndOffers', 'RemoveUserDiscord', 'WindowsHelloPin')) {
+                $exitCode = 0
+            } else {
+                $planJson = $options | ConvertTo-Json -Compress
+                $encodedPlan = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($planJson))
+                $scriptArguments = @('-Keyboard', $Keyboard, '-SetupPlan', $encodedPlan, '-WindowsHelloStatus', $WindowsHelloStatus)
+                if ($RepairWinGet -and -not $options.OnlyStep) { $scriptArguments += '-RepairWinGet' }
+                if ($SshPublicKey -and (-not $options.OnlyStep -or $options.OpenSSH)) { $scriptArguments += @('-SshPublicKey', $SshPublicKey) }
+                $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -LocalLogOnly:([bool]$options.OnlyStep) -Work {
+                    Invoke-JindaInitialization -Keyboard $Keyboard -RepairWinGet:$RepairWinGet -SshPublicKey $SshPublicKey -WindowsHelloStatus $WindowsHelloStatus -SetupOptions $options
+                }
             }
-            Invoke-JindaInitialization @setup
         }
     }
     catch {
@@ -1228,7 +1314,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
     finally {
         if ($startupTranscript) { Stop-Transcript -ErrorAction SilentlyContinue | Out-Null }
-        if ($startupLog) { Publish-JindaSetupLog -Path $startupLog }
+        if ($startupLog -and -not $options.OnlyStep) { Publish-JindaSetupLog -Path $startupLog }
     }
     exit $exitCode
 }

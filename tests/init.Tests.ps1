@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de O-keuzes, afhankelijkheden en het meenemen van het plan bij UAC - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de eenmalige NAS-referentie en de optionele Tailscale-installatie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de HTTPS-logroute en het aparte Win11Debloat-proces - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de beveiligde HTTPS-logupload - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -401,6 +402,30 @@ Describe 'Initialization orchestrates the two existing scripts' {
         Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -eq 'Jinda setup completed. Restart Windows to apply the changes.' }
     }
 
+    It 'passes a WinRM-only plan to the restricted configuration worker' {
+        $options = [pscustomobject]@{ OnlyStep = 'PowerShellRemoting'; PowerShellRemoting = $true; LanIPAddress = '10.20.30.40' }
+        Invoke-JindaInitialization -SetupOptions $options -RepairWinGet | Should Be 0
+        $script:initLaunches.Count | Should Be 1
+        ($script:initLaunches[0].Arguments -join ' ') | Should Be '-Keyboard USInternational -SelectedStepsOnly -EnableWinRM -LanIPAddress 10.20.30.40'
+        Assert-MockCalled Repair-JindaWinGet -Times 0 -Exactly -Scope It
+        Assert-MockCalled Write-JindaWindowsUpdateStatus -Times 0 -Exactly -Scope It
+    }
+
+    It 'runs a PowerShell-only plan without starting the Windows configuration worker' {
+        $options = [pscustomobject]@{ OnlyStep = 'InstallPowerShell7'; InstallPowerShell7 = $true }
+        Invoke-JindaInitialization -SetupOptions $options | Should Be 0
+        $script:initLaunches.Count | Should Be 1
+        $script:initLaunches[0].Path | Should Match 'install-software.ps1$'
+        ($script:initLaunches[0].Arguments -join ' ') | Should Be '-SkipApps -InstallPowerShell7 -SelectedStepsOnly'
+    }
+
+    It 'does not launch a bundled worker when only Tailscale was selected' {
+        $options = [pscustomobject]@{ OnlyStep = 'InstallTailscale'; InstallTailscale = $true }
+        Invoke-JindaInitialization -SetupOptions $options | Should Be 0
+        Assert-MockCalled Initialize-JindaUploadTailscale -Times 1 -Exactly -Scope It
+        $script:initLaunches.Count | Should Be 0
+    }
+
     It 'removes bundled apps without running the installer and preserves the configuration restart code' {
         Mock Get-JindaSetupOptions {
             [pscustomobject]@{ InstallEssentialApps = $false; InstallOptionalApps = $false; RemoteDesktop = $false; PowerShellRemoting = $false; OpenSSH = $false; RemoveBundledApps = $true; LanIPAddress = '' }
@@ -653,160 +678,92 @@ Describe 'Initialization orchestrates the two existing scripts' {
 
 }
 
-# Exercise the actual entry-point statements without terminating the test host.
+# Exercise the real parameter binding and entry-point statements without exiting the test host.
 $initAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path -Parent $PSScriptRoot) 'init.ps1'), [ref]$null, [ref]$null)
 $entryStatements = $initAst.EndBlock.Statements[-1].Clauses[0].Item2.Statements
 $entryBody = ($entryStatements | Where-Object { $_ -isnot [Management.Automation.Language.ExitStatementAst] } | ForEach-Object { $_.Extent.Text }) -join "`n"
-# An anonymous scriptblock has no PSCommandPath; supply the path a real file has.
-$script:initEntry = [scriptblock]::Create($entryBody.Replace('$PSCommandPath', "'C:\Test Folder\init.ps1'"))
+$script:initEntry = [scriptblock]::Create("[CmdletBinding(SupportsShouldProcess = `$true)]`n" + $initAst.ParamBlock.Extent.Text + "`n" + $entryBody.Replace('$PSCommandPath', "'C:\Test Folder\init.ps1'"))
 
-Describe 'Initialization entry point forwards the repair switch' {
+Describe 'Initialization collects the plan before changing the desktop and preserves it over UAC' {
     BeforeEach {
-        Mock Get-JindaPowerShell { 'C:\Program Files\PowerShell\7\pwsh.exe' }
-        Mock Get-JindaCurrentPowerShell { 'C:\Program Files\PowerShell\7\pwsh.exe' }
-        Mock Test-JindaAdministrator { $true }
-        Mock Invoke-JindaChildProcess { 0 }
+        $script:entryPlan = [pscustomobject]@{
+            OnlyStep = ''; SaveUploadCredential = $true; DisableRecommendationsAndOffers = $true
+            RemoveUserDiscord = $true; WindowsHelloPin = $true; InstallTailscale = $true; OpenSSH = $true
+            RegisterWinGet = $false; LanIPAddress = '10.20.30.40'
+        }
+        $script:entryEvents = New-Object 'System.Collections.Generic.List[string]'
+        $script:relayedArguments = @()
+        Mock Get-JindaSetupOptions { $script:entryEvents.Add('choices'); $script:entryPlan }
+        Mock Resolve-JindaSetupDependencies { $script:entryEvents.Add('dependencies') }
+        Mock Set-JindaSetupLan { $script:entryEvents.Add('lan') }
+        Mock Initialize-JindaUploadCredential { $script:entryEvents.Add('credential') }
         Mock New-Item {}
-        Mock Start-Transcript {}
+        Mock Start-Transcript { $script:entryEvents.Add('transcript') }
         Mock Stop-Transcript {}
         Mock Publish-JindaSetupLog {}
-        Mock Initialize-JindaUploadCredential {}
-        $DisableRecommendationsAndOffers = 'No'
-        Mock Disable-JindaRecommendationsAndOffers {}
-        $script:discordInstalledForEntryTest = $false
-        $script:discordRemovedBeforeElevation = $false
-        Mock Test-JindaDiscordInstalled { $script:discordInstalledForEntryTest }
+        Mock Disable-JindaRecommendationsAndOffers { $script:entryEvents.Add('privacy') }
+        Mock Uninstall-JindaDiscord { $script:entryEvents.Add('discord') }
+        Mock Invoke-JindaWindowsHelloPinSetup { $script:entryEvents.Add('pin'); 'Settings opened' }
         Mock Invoke-JindaInitialization { 0 }
-        Mock Invoke-JindaWindowsHelloPinSetup {}
-    }
-
-    It 'offers credential setup before the transcript and elevation and forwards the Tailscale choice' {
+        Mock Get-JindaPowerShell { 'C:\Program Files\PowerShell\7\pwsh.exe' }
+        Mock Get-JindaCurrentPowerShell { 'C:\Program Files\PowerShell\7\pwsh.exe' }
         Mock Test-JindaAdministrator { $false }
-        $script:credentialSetupFinished = $false
-        Mock Initialize-JindaUploadCredential { $script:credentialSetupFinished = $true }
-        Mock Start-Transcript { if (-not $script:credentialSetupFinished) { throw 'Transcript started before credential setup' } }
-        Mock Invoke-JindaChildProcess { if (-not $script:credentialSetupFinished) { throw 'Elevation started before credential setup' }; 0 }
-        $InstallTailscale = 'Yes'
-        & $script:initEntry
-        Assert-MockCalled Initialize-JindaUploadCredential -Times 1 -Exactly -Scope It
-        Assert-MockCalled Invoke-JindaChildProcess -Times 1 -Exactly -Scope It -ParameterFilter {
-            ($ScriptArguments -join ' ') -match '-InstallTailscale Yes' -and
-            $ScriptArguments -contains '-RuntimeReady'
-        }
+        Mock Invoke-JindaChildProcess { $script:relayedArguments = $ScriptArguments; $script:entryEvents.Add('elevate'); 0 }
     }
 
-    It 'skips credential setup on relaunch and in WhatIf mode' {
-        $RuntimeReady = $true
-        & $script:initEntry
-        $RuntimeReady = $false
-        $WhatIfPreference = $true
-        & $script:initEntry
-        Assert-MockCalled Initialize-JindaUploadCredential -Times 0 -Exactly -Scope It
+    It 'collects choices before credential handling, desktop changes and administrator relaunch' {
+        & $script:initEntry -InstallTailscale Yes -RepairWinGet -Keyboard US
+        ($script:entryEvents -join ',') | Should Be 'choices,dependencies,lan,credential,transcript,privacy,discord,pin,elevate'
+        Assert-MockCalled Get-JindaSetupOptions -Times 1 -Exactly -Scope It -ParameterFilter { $InstallTailscale -eq 'Yes' -and $IncludeStartup }
+        ($script:relayedArguments -contains '-RepairWinGet') | Should Be $true
+        ($script:relayedArguments -contains '-RuntimeReady') | Should Be $true
+        $planIndex = [Array]::IndexOf($script:relayedArguments, '-SetupPlan') + 1
+        $decoded = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($script:relayedArguments[$planIndex])) | ConvertFrom-Json
+        $decoded.InstallTailscale | Should Be $true
+        $decoded.LanIPAddress | Should Be '10.20.30.40'
+        ($script:relayedArguments -contains 'Settings opened') | Should Be $true
     }
 
-    It 'applies the privacy choice before elevation and applies it only once' {
-        Mock Test-JindaAdministrator { $false }
-        $script:privacyAppliedBeforeElevation = $false
-        Mock Disable-JindaRecommendationsAndOffers { $script:privacyAppliedBeforeElevation = $true }
-        Mock Invoke-JindaChildProcess { if (-not $script:privacyAppliedBeforeElevation) { throw 'Privacy settings ran too late' }; 0 }
-        $DisableRecommendationsAndOffers = 'Yes'
-        & $script:initEntry
-        Assert-MockCalled Disable-JindaRecommendationsAndOffers -Times 1 -Exactly -Scope It
-        Assert-MockCalled Invoke-JindaChildProcess -Times 1 -Exactly -Scope It -ParameterFilter { $ScriptArguments -contains '-RuntimeReady' }
-    }
-
-    It 'skips privacy settings on relaunch and in WhatIf mode' {
-        $DisableRecommendationsAndOffers = 'Yes'
-        $RuntimeReady = $true
-        & $script:initEntry
-        $RuntimeReady = $false
-        $WhatIfPreference = $true
-        & $script:initEntry
-        Assert-MockCalled Disable-JindaRecommendationsAndOffers -Times 0 -Exactly -Scope It
-    }
-
-    It 'removes per-user Discord before requesting elevation' {
-        Mock Test-JindaAdministrator { $false }
-        $script:discordInstalledForEntryTest = $true
-        Mock Uninstall-JindaDiscord { $script:discordRemovedBeforeElevation = $true }
-        Mock Invoke-JindaChildProcess { if (-not $script:discordRemovedBeforeElevation) { throw 'Discord removal ran too late' }; 0 }
-        $RemoveDiscord = 'Yes'
-        & $script:initEntry
-        Assert-MockCalled Uninstall-JindaDiscord -Times 1 -Exactly -Scope It -ParameterFilter { $Scope -eq 'user' }
-        Assert-MockCalled Invoke-JindaChildProcess -Times 1 -Exactly -Scope It
-    }
-
-    It 'keeps the switch through an administrator relaunch' {
-        Mock Test-JindaAdministrator { $false }
-        Mock Invoke-JindaWindowsHelloPinSetup { 'Settings opened' }
-        $RepairWinGet = $true
-        $RegisterWinGet = 'Yes'
-        $Keyboard = 'US'
-        $InstallApps = 'No'
-        $InstallEssentialApps = 'Yes'
-        $InstallOptionalApps = 'No'
-        $InstallPowerShell7 = 'Yes'
-        $InstallProjectionPlayers = 'Yes'
-        $InstallYodeck = 'No'
-        $InstallXibo = 'Yes'
-        $RemoteDesktop = 'Yes'
-        $PowerShellRemoting = 'No'
-        $OpenSSH = 'Yes'
-        $RemoveDiscord = 'Yes'
-        $LockChromeDownloads = 'No'
-        $CheckWindowsUpdates = 'Yes'
-        $LanIPAddress = '10.20.30.40'
-        & $script:initEntry
-        Assert-MockCalled Invoke-JindaWindowsHelloPinSetup -Times 1 -Exactly -Scope It
-        Assert-MockCalled Invoke-JindaChildProcess -Times 1 -Exactly -Scope It -ParameterFilter {
-            $Elevate -and $ScriptArguments -contains '-RepairWinGet' -and
-            ($ScriptArguments -join ' ') -match '-RegisterWinGet Yes' -and
-            $ScriptArguments -contains '-RuntimeReady' -and $ScriptArguments -contains 'US' -and
-            ($ScriptArguments -join ' ') -match '-InstallApps No -RemoteDesktop Yes -PowerShellRemoting No' -and
-            ($ScriptArguments -join ' ') -match '-OpenSSH Yes' -and
-            ($ScriptArguments -join ' ') -match '-RemoveDiscord Yes' -and
-            ($ScriptArguments -join ' ') -match '-LockChromeDownloads No' -and
-            ($ScriptArguments -join ' ') -match '-CheckWindowsUpdates Yes' -and
-            ($ScriptArguments -join ' ') -match '-InstallEssentialApps Yes -InstallOptionalApps No -InstallPowerShell7 Yes' -and
-            ($ScriptArguments -join ' ') -match '-InstallProjectionPlayers Yes -InstallYodeck No -InstallXibo Yes' -and
-            ($ScriptArguments -join ' ') -match '-WindowsHelloStatus Settings opened' -and
-            $ScriptArguments -contains '10.20.30.40'
-        }
-        Assert-MockCalled Invoke-JindaInitialization -Times 0 -Exactly -Scope It
-    }
-
-    It 'keeps the switch through a PowerShell runtime change' {
-        Mock Get-JindaCurrentPowerShell { 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' }
-        $RepairWinGet = $true
-        $OpenSSH = 'No'
-        & $script:initEntry
-        Assert-MockCalled Invoke-JindaChildProcess -Times 1 -Exactly -Scope It -ParameterFilter {
-            -not $Elevate -and $ScriptArguments -contains '-RepairWinGet' -and
-            ($ScriptArguments -join ' ') -match '-OpenSSH No'
-        }
-    }
-
-    It 'passes the switch into initialization once already elevated' {
-        $RepairWinGet = $true
-        $RegisterWinGet = 'Yes'
-        $OpenSSH = 'Yes'
-        $InstallEssentialApps = 'No'
-        $InstallOptionalApps = 'Yes'
-        $InstallPowerShell7 = 'No'
-        & $script:initEntry
+    It 'rehydrates the plan after relaunch without asking or repeating desktop work' {
+        Mock Test-JindaAdministrator { $true }
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($script:entryPlan | ConvertTo-Json -Compress)))
+        & $script:initEntry -RuntimeReady -SetupPlan $encoded -RepairWinGet -Keyboard US -WindowsHelloStatus 'Settings opened'
+        $script:entryEvents.Count | Should Be 1
+        $script:entryEvents[0] | Should Be 'transcript'
         Assert-MockCalled Invoke-JindaInitialization -Times 1 -Exactly -Scope It -ParameterFilter {
-            $RepairWinGet -and $RegisterWinGet -eq 'Yes' -and $OpenSSH -eq 'Yes' -and $InstallEssentialApps -eq 'No' -and $InstallOptionalApps -eq 'Yes' -and $InstallPowerShell7 -eq 'No'
+            $SetupOptions.InstallTailscale -and $SetupOptions.LanIPAddress -eq '10.20.30.40' -and
+            $Keyboard -eq 'US' -and $RepairWinGet -and $WindowsHelloStatus -eq 'Settings opened'
         }
     }
 
-    It 'does not offer PIN enrollment again in the relaunched process' {
-        $RuntimeReady = $true
-        $WindowsHelloStatus = 'Settings opened'
-        & $script:initEntry
-        Assert-MockCalled Invoke-JindaWindowsHelloPinSetup -Times 0 -Exactly -Scope It
-        Assert-MockCalled Invoke-JindaInitialization -Times 1 -Exactly -Scope It -ParameterFilter {
-            $WindowsHelloStatus -eq 'Settings opened'
+    It 'skips planning and all side effects in WhatIf mode' {
+        & $script:initEntry -WhatIf
+        $script:entryEvents.Count | Should Be 0
+        Assert-MockCalled Invoke-JindaChildProcess -Times 0 -Exactly -Scope It
+        Assert-MockCalled Publish-JindaSetupLog -Times 0 -Exactly -Scope It
+    }
+
+    It 'runs a user-only step without launching the administrator worker or uploading logs' {
+        Set-JindaOnlyStep -Options $script:entryPlan -Step DisableRecommendationsAndOffers
+        & $script:initEntry -RepairWinGet
+        ($script:entryEvents -join ',') | Should Be 'choices,dependencies,lan,transcript,privacy'
+        Assert-MockCalled Invoke-JindaChildProcess -Times 0 -Exactly -Scope It
+        Assert-MockCalled Publish-JindaSetupLog -Times 0 -Exactly -Scope It
+    }
+
+    It 'preserves a late O across UAC without running earlier desktop selections' {
+        Mock Resolve-JindaSetupDependencies {
+            $script:entryEvents.Add('dependencies')
+            Set-JindaOnlyStep -Options $Options -Step InstallTailscale
         }
+        & $script:initEntry -RepairWinGet
+        ($script:entryEvents -join ',') | Should Be 'choices,dependencies,lan,transcript,elevate'
+        $planIndex = [Array]::IndexOf($script:relayedArguments, '-SetupPlan') + 1
+        $decoded = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($script:relayedArguments[$planIndex])) | ConvertFrom-Json
+        $decoded.OnlyStep | Should Be 'InstallTailscale'
+        $decoded.DisableRecommendationsAndOffers | Should Be $false
+        ($script:relayedArguments -contains '-RepairWinGet') | Should Be $false
+        Assert-MockCalled Publish-JindaSetupLog -Times 0 -Exactly -Scope It
     }
 }
 

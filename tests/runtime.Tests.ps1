@@ -1,10 +1,11 @@
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-11-26
+# Laatste wijziging: 2026-12-16
 # Doel: De runtime en aanroepen van het Windows-configuratiescript controleren.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de beperkte WinRM-configuratie zonder algemene Windows-stappen - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-11-26 - Loggrootten voor dedicated pc's - Onderzoek PRD1-storingen - codex://threads/01a212db-2b23-7b41-af70-10f760bca0ee
 $projectPath = Split-Path -Parent $PSScriptRoot
 . (Join-Path $projectPath 'set-windows-english.ps1')
@@ -146,6 +147,24 @@ Describe 'Runtime discovery and Windows language compatibility' {
                 $NonInteractive -and $ScriptArguments -contains '-RemoveBundledApps'
             }
         }
+    }
+
+    It 'runs only the selected remote access configuration and skips the standard Windows changes' {
+        Invoke-JindaConfiguration -ScriptPath 'C:\config.ps1' -Keyboard US -EnableWinRM -LanIPAddress '192.168.52.42' -SelectedStepsOnly | Should Be 0
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            Assert-MockCalled Get-LanRemoteAccessPlan -Times 1 -Exactly -Scope It -ParameterFilter { $EnableWinRM -and -not $EnableRemoteDesktop -and $SkipPing }
+            Assert-MockCalled Invoke-LanRemoteAccessSetup -Times 1 -Exactly -Scope It
+        } else {
+            Assert-MockCalled Invoke-JindaChildProcess -Times 1 -Exactly -Scope It -ParameterFilter {
+                $ScriptArguments -contains '-SelectedStepsOnly' -and $ScriptArguments -contains '-EnableWinRM'
+            }
+        }
+        Assert-MockCalled Set-JindaWindowsEnglish -Times 0 -Exactly -Scope It
+        Assert-MockCalled Set-JindaLocalPasswordAgePolicy -Times 0 -Exactly -Scope It
+        Assert-MockCalled Set-JindaEventLogSizes -Times 0 -Exactly -Scope It
+        Assert-MockCalled Set-JindaBlankPasswordPolicy -Times 0 -Exactly -Scope It
+        Assert-MockCalled Set-JindaBrowserBookmarks -Times 0 -Exactly -Scope It
+        Assert-MockCalled Set-JindaStoreUpdates -Times 0 -Exactly -Scope It
     }
 
     It 'preserves remote choices when delegating to the noninteractive Windows worker' {

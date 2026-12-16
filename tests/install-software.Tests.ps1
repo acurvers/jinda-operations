@@ -1,10 +1,11 @@
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-15
+# Laatste wijziging: 2026-12-16
 # Doel: De software-installatie en de WinGet-aanroepen offline testen.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de beperkte installatie en alleen VS Code afsluiten - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-15 - Test de afzonderlijke PowerShell 7-installatie en MSIX-selectie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-09 - Test de PowerShell MSIX-installatie voor het uitvoerende account - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # 2026-12-09 - Test het sluiten en overslaan van VS Code bij een update - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
@@ -189,6 +190,23 @@ Describe 'All requested Jinda applications' {
         $script:wingetCalls.Count | Should Be 1
         ($script:wingetCalls[0] -join ' ') | Should Match '^install --id Cisco.ClamAV --exact --source winget .*--installer-type wix --scope machine$'
         Assert-MockCalled Initialize-JindaClamAV -Times 1 -Exactly -Scope It
+    }
+
+    It 'checks the WinGet source without upgrading WinGet when only ClamAV was selected' {
+        Install-JindaSoftware -SkipApps -InstallClamAV -SelectedStepsOnly | Should Be $false
+        $script:wingetSourceCalls.Count | Should Be 1
+        $script:wingetUpgradeCalls.Count | Should Be 0
+        $script:wingetCalls.Count | Should Be 1
+        ($script:wingetCalls[0] -join ' ') | Should Match '^install --id Cisco.ClamAV '
+    }
+
+    It 'only checks and closes VS Code when the close step was selected on its own' {
+        Mock Get-JindaVSCodeInstallDecision { 'Install' }
+        Install-JindaSoftware -CloseVSCodeForUpdateOnly -SelectedStepsOnly | Should Be $false
+        Assert-MockCalled Get-JindaVSCodeInstallDecision -Times 1 -Exactly -Scope It -ParameterFilter { $CloseVSCodeForUpdate }
+        $script:wingetCalls.Count | Should Be 0
+        $script:wingetSourceCalls.Count | Should Be 0
+        $script:wingetUpgradeCalls.Count | Should Be 0
     }
 
     It 'refreshes the source, accepts an already-current index and upgrades WinGet before the apps' {

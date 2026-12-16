@@ -1,11 +1,12 @@
 #Requires -Version 5.1
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-09
+# Laatste wijziging: 2026-12-16
 # Doel: Dedicated Windows-pc configureren, inclusief de omvang van de gebeurtenislogboeken.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Sla de algemene Windows-configuratie over als init.ps1 alleen een gekozen stap uitvoert - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-09 - Codex (AI): Kies een systeeminstallatie van PowerShell voor WinRM - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # 2026-11-26 - Loggrootten voor dedicated pc's - Onderzoek PRD1-storingen - codex://threads/01a212db-2b23-7b41-af70-10f760bca0ee
 # 2026-12-09 - WinRM vanaf Nagios op de Oss Reolink-pc - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
@@ -52,7 +53,8 @@ param(
     [switch]$RemoveBundledApps,
     [Parameter(DontShow = $true)][switch]$RuntimeReady,
     [Parameter(DontShow = $true)][switch]$WindowsLanguageWorker,
-    [switch]$LockChromeDownloads
+    [switch]$LockChromeDownloads,
+    [switch]$SelectedStepsOnly
 )
 
 # BEGIN shared runtime (kept identical in all entry scripts).
@@ -298,7 +300,8 @@ function Get-LanRemoteAccessPlan {
     param(
         [Parameter(Mandatory)][System.Net.IPAddress]$Address,
         [switch]$EnableRemoteDesktop,
-        [switch]$EnableWinRM
+        [switch]$EnableWinRM,
+        [switch]$SkipPing
     )
 
     if (-not $EnableRemoteDesktop -and -not $EnableWinRM) { throw 'Select at least one remote access option.' }
@@ -361,7 +364,9 @@ function Get-LanRemoteAccessPlan {
     }
     $managed = @(Get-NetFirewallRule -PolicyStore ActiveStore -Name $rules.Name -ErrorAction Stop)
     $pingRuleName = 'Jinda-LAN-WireGuard-ICMPv4-In'
-    $managed += @(Get-NetFirewallRule -PolicyStore ActiveStore -Name $pingRuleName -ErrorAction SilentlyContinue)
+    if (-not $SkipPing) {
+        $managed += @(Get-NetFirewallRule -PolicyStore ActiveStore -Name $pingRuleName -ErrorAction SilentlyContinue)
+    }
     if (@($managed | Where-Object { $_.PolicyStoreSourceType -eq 'GroupPolicy' }).Count) {
         throw 'One of the required firewall rules is centrally managed. Nothing will be changed.'
     }
@@ -387,6 +392,7 @@ function Get-LanRemoteAccessPlan {
         WinRMRemoteAddresses = $winrmRemoteAddresses
         PingRemoteAddresses = @($subnet, '10.6.0.3')
         PingRuleName = $pingRuleName
+        SkipPing = [bool]$SkipPing
         NetworkProfile = $category
         WinRMPort = 5985
         RDPPort = $port
@@ -442,7 +448,9 @@ function Invoke-LanRemoteAccessSetup {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param([Parameter(Mandatory)]$Plan)
     $ErrorActionPreference = 'Stop'
-    if (-not $PSCmdlet.ShouldProcess($Plan.Address, 'Enable selected remote access and IPv4 ping for the configured source addresses')) { return }
+    $action = if ($Plan.SkipPing) { 'Enable selected remote access for the configured source addresses' }
+        else { 'Enable selected remote access and IPv4 ping for the configured source addresses' }
+    if (-not $PSCmdlet.ShouldProcess($Plan.Address, $action)) { return }
     Assert-LanRemoteAccessAdministrator
     # Scope the rules before enabling, and again afterwards because Microsoft's
     # remoting setup may update standard firewall rules itself.
@@ -505,7 +513,7 @@ function Invoke-LanRemoteAccessSetup {
         Start-Service -Name TermService -ErrorAction Stop
     }
 
-    Set-LanRemoteAccessPingRule -Plan $Plan
+    if (-not $Plan.SkipPing) { Set-LanRemoteAccessPingRule -Plan $Plan }
 
     $services = @()
     $ports = @()
@@ -522,7 +530,7 @@ function Invoke-LanRemoteAccessSetup {
     if ($Plan.EnableWinRM) {
         Write-Host ("Allowed source addresses for WinRM: {0}." -f ($Plan.WinRMRemoteAddresses -join ', '))
     }
-    Write-Host ("Allowed source addresses for IPv4 ping: {0}." -f ($Plan.PingRemoteAddresses -join ', '))
+    if (-not $Plan.SkipPing) { Write-Host ("Allowed source addresses for IPv4 ping: {0}." -f ($Plan.PingRemoteAddresses -join ', ')) }
     Write-Host 'This script does not configure WinRM client authentication (such as TrustedHosts/HTTPS).'
     if ($Plan.EnableWinRM) {
         Write-Host "For PowerShell 7, connect with: Enter-PSSession -ComputerName $($Plan.Address) -ConfigurationName PowerShell.7 -Authentication Negotiate -Credential (Get-Credential)"
@@ -906,7 +914,7 @@ function Invoke-JindaConfiguration {
     param(
         [string]$ScriptPath, [string]$Keyboard,
         [switch]$EnableRemoteDesktop, [switch]$EnableWinRM, [string]$LanIPAddress,
-        [switch]$RemoveBundledApps, [switch]$LockChromeDownloads
+        [switch]$RemoveBundledApps, [switch]$LockChromeDownloads, [switch]$SelectedStepsOnly
     )
     if ($PSVersionTable.PSEdition -ne 'Desktop') {
         # Keep live WinUserLanguage objects in one native Windows PowerShell process.
@@ -917,21 +925,24 @@ function Invoke-JindaConfiguration {
         if ($EnableWinRM) { $workerArguments += '-EnableWinRM' }
         if ($RemoveBundledApps) { $workerArguments += '-RemoveBundledApps' }
         if ($LockChromeDownloads) { $workerArguments += '-LockChromeDownloads' }
+        if ($SelectedStepsOnly) { $workerArguments += '-SelectedStepsOnly' }
         if ($LanIPAddress) { $workerArguments += @('-LanIPAddress', $LanIPAddress) }
         return Invoke-JindaChildProcess -Executable (Get-JindaWindowsPowerShell) -ScriptPath $ScriptPath -ScriptArguments $workerArguments -NonInteractive
     }
     $remotePlan = $null
     if ($EnableRemoteDesktop -or $EnableWinRM) {
         if (-not $LanIPAddress) { throw 'LanIPAddress is required for remote access. Start with init.ps1 to select the LAN.' }
-        $remotePlan = Get-LanRemoteAccessPlan -Address $LanIPAddress -EnableRemoteDesktop:$EnableRemoteDesktop -EnableWinRM:$EnableWinRM
+        $remotePlan = Get-LanRemoteAccessPlan -Address $LanIPAddress -EnableRemoteDesktop:$EnableRemoteDesktop -EnableWinRM:$EnableWinRM -SkipPing:$SelectedStepsOnly
     }
-    Set-JindaWindowsEnglish -Keyboard $Keyboard
-    Write-Host ''
-    Set-JindaLocalPasswordAgePolicy
-    Set-JindaEventLogSizes
-    Set-JindaBlankPasswordPolicy
-    Write-Host ''
-    Set-JindaBrowserBookmarks
+    if (-not $SelectedStepsOnly) {
+        Set-JindaWindowsEnglish -Keyboard $Keyboard
+        Write-Host ''
+        Set-JindaLocalPasswordAgePolicy
+        Set-JindaEventLogSizes
+        Set-JindaBlankPasswordPolicy
+        Write-Host ''
+        Set-JindaBrowserBookmarks
+    }
     if ($LockChromeDownloads) { Set-JindaChromeDownloadDirectory }
     if ($remotePlan) {
         Write-Host ''
@@ -941,7 +952,7 @@ function Invoke-JindaConfiguration {
     }
     $restartNeeded = $RemoveBundledApps -and (Uninstall-JindaBundledApps)
     Write-Host ''
-    Set-JindaStoreUpdates
+    if (-not $SelectedStepsOnly) { Set-JindaStoreUpdates }
     if ($restartNeeded) { return 3010 }
     return 0
 }
@@ -955,9 +966,10 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($EnableWinRM) { $forwardArguments += '-EnableWinRM' }
         if ($RemoveBundledApps) { $forwardArguments += '-RemoveBundledApps' }
         if ($LockChromeDownloads) { $forwardArguments += '-LockChromeDownloads' }
+        if ($SelectedStepsOnly) { $forwardArguments += '-SelectedStepsOnly' }
         if ($LanIPAddress) { $forwardArguments += @('-LanIPAddress', $LanIPAddress) }
         $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $forwardArguments -RuntimeReady:$RuntimeReady -WindowsPowerShell:$WindowsLanguageWorker -WhatIf:$WhatIfPreference -Work {
-            Invoke-JindaConfiguration -ScriptPath $PSCommandPath -Keyboard $Keyboard -EnableRemoteDesktop:$EnableRemoteDesktop -EnableWinRM:$EnableWinRM -LanIPAddress $LanIPAddress -RemoveBundledApps:$RemoveBundledApps -LockChromeDownloads:$LockChromeDownloads
+            Invoke-JindaConfiguration -ScriptPath $PSCommandPath -Keyboard $Keyboard -EnableRemoteDesktop:$EnableRemoteDesktop -EnableWinRM:$EnableWinRM -LanIPAddress $LanIPAddress -RemoveBundledApps:$RemoveBundledApps -LockChromeDownloads:$LockChromeDownloads -SelectedStepsOnly:$SelectedStepsOnly
         }
         exit $exitCode
     }

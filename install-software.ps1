@@ -1,9 +1,10 @@
 #Requires -Version 5.1
 # Auteur oorspronkelijke versie: Onbekend
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-15
+# Laatste wijziging: 2026-12-16
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Beperk softwarewijzigingen tot de gekozen stap in init.ps1 - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-15 - Sta het WireGuard-subnet toe voor salon-SSH en maak PowerShell 7 optioneel - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-09 - Codex (AI): Installeer stabiele PowerShell via WinGet als MSIX - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 # 2026-11-26 - Codex (AI): PowerShell via OpenSSH - Onderzoek WiFi- en routerproblemen - codex://threads/01a1b634-cd12-7cb3-b767-b3fee1874916
@@ -58,7 +59,9 @@ param(
     [switch]$InstallYodeck,
     [switch]$InstallXibo,
     [switch]$InstallClamAV,
-    [switch]$InstallPowerShell7
+    [switch]$InstallPowerShell7,
+    [switch]$SelectedStepsOnly,
+    [switch]$CloseVSCodeForUpdateOnly
 )
 
 # BEGIN shared runtime (kept identical in all entry scripts).
@@ -926,12 +929,20 @@ function Install-JindaSoftware {
         [switch]$EnableOpenSSH, [switch]$SkipApps, [string]$LanIPAddress, [string]$SshPublicKey,
         [ValidateSet('All', 'Essential', 'Optional')][string]$AppGroup = 'All',
         [switch]$CloseVSCodeForUpdate,
-        [switch]$InstallYodeck, [switch]$InstallXibo, [switch]$InstallClamAV, [switch]$InstallPowerShell7
+        [switch]$InstallYodeck, [switch]$InstallXibo, [switch]$InstallClamAV, [switch]$InstallPowerShell7,
+        [switch]$SelectedStepsOnly, [switch]$CloseVSCodeForUpdateOnly
     )
 
     Set-StrictMode -Version Latest
     $ErrorActionPreference = 'Stop'
     $PSNativeCommandUseErrorActionPreference = $false
+    if ($CloseVSCodeForUpdateOnly) {
+        if ($PSCmdlet.ShouldProcess('VS Code', 'Close normally if WinGet confirms an available update')) {
+            $winget = Get-Command -Name 'winget.exe' -CommandType Application -ErrorAction Stop
+            $null = Get-JindaVSCodeInstallDecision -WingetPath $winget.Source -CloseVSCodeForUpdate
+        }
+        return $false
+    }
     # Validate the package list and any machine-specific list before installing.
     $skippedApps = @(Get-JindaSkippedApps)
     if ($SshPublicKey -and -not $EnableOpenSSH) {
@@ -985,7 +996,7 @@ function Install-JindaSoftware {
     }
 
     $restartNeeded = $false
-    if ($needsWinGet -and $PSCmdlet.ShouldProcess('WinGet (Microsoft.AppInstaller)', 'Upgrade if a newer version is available')) {
+    if ($needsWinGet -and -not $SelectedStepsOnly -and $PSCmdlet.ShouldProcess('WinGet (Microsoft.AppInstaller)', 'Upgrade if a newer version is available')) {
         Write-Host ''
         Write-Host 'Checking for a WinGet update and installing it if available...'
         # Microsoft-supported self-update; no extra PowerShell module is required.
@@ -1096,10 +1107,12 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($InstallXibo) { $scriptArguments += '-InstallXibo' }
         if ($InstallClamAV) { $scriptArguments += '-InstallClamAV' }
         if ($InstallPowerShell7) { $scriptArguments += '-InstallPowerShell7' }
+        if ($SelectedStepsOnly) { $scriptArguments += '-SelectedStepsOnly' }
+        if ($CloseVSCodeForUpdateOnly) { $scriptArguments += '-CloseVSCodeForUpdateOnly' }
         if ($LanIPAddress) { $scriptArguments += @('-LanIPAddress', $LanIPAddress) }
         if ($SshPublicKey) { $scriptArguments += @('-SshPublicKey', $SshPublicKey) }
         $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -WhatIf:$WhatIfPreference -Work {
-            if (Install-JindaSoftware -EnableOpenSSH:$EnableOpenSSH -SkipApps:$SkipApps -AppGroup $AppGroup -CloseVSCodeForUpdate:$CloseVSCodeForUpdate -LanIPAddress $LanIPAddress -SshPublicKey $SshPublicKey -InstallYodeck:$InstallYodeck -InstallXibo:$InstallXibo -InstallClamAV:$InstallClamAV -InstallPowerShell7:$InstallPowerShell7) { return 3010 }
+            if (Install-JindaSoftware -EnableOpenSSH:$EnableOpenSSH -SkipApps:$SkipApps -AppGroup $AppGroup -CloseVSCodeForUpdate:$CloseVSCodeForUpdate -LanIPAddress $LanIPAddress -SshPublicKey $SshPublicKey -InstallYodeck:$InstallYodeck -InstallXibo:$InstallXibo -InstallClamAV:$InstallClamAV -InstallPowerShell7:$InstallPowerShell7 -SelectedStepsOnly:$SelectedStepsOnly -CloseVSCodeForUpdateOnly:$CloseVSCodeForUpdateOnly) { return 3010 }
             return 0
         }
         exit $exitCode
