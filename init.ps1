@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Gebruik vooraf geplaatste uploadgegevens zonder prompt en controleer de HTTPS-route vóór Tailscale-aanmelding - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Bied uitschakelen van automatisch slapen op netstroom aan als Y/N/O-stap - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Selecteer voor WinRM het geregistreerde MSI-pakket van PowerShell 7.6 LTS en deel de voortgangsweergave - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Publiceer een voortgangsbalk voor de installatie van OpenSSH via DISM - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -34,8 +35,8 @@ Requests administrator privileges when needed and prepares HTTPS log upload befo
 Uses the companion scripts from the same GitHub ZIP package and selects PowerShell again
 after the optional software installation.
 Setup uploads logs over HTTPS to the DS218, including single-step runs and failures, and keeps a local copy.
-On an unprovisioned PC, interactive setup asks for the existing DS218 upload credential and saves it after a successful upload.
-An administrator can provision the device credential separately with Set-JindaMachineUploadCredential.
+An administrator provisions the device credential separately with Set-JindaMachineUploadCredential.
+If the credential is missing or rejected, setup keeps the local transcript and continues without a credential prompt.
 Setup also accepts existing per-user credentials in %LOCALAPPDATA%\JindaOperations\JindaLogs.credential.xml.
 Interactive setup can open Win11Debloat in a separate window without waiting for it.
 At each setup choice, O selects only that step and clears the earlier selections.
@@ -310,6 +311,23 @@ function Get-JindaMachineUploadCredentialPath {
     'HKLM:\SOFTWARE\JindaLogsUpload'
 }
 
+function Set-JindaMachineUploadCredentialAcl {
+    param([Security.AccessControl.RegistrySecurity]$AclObject)
+
+    $subkey = (Get-JindaMachineUploadCredentialPath).Substring('HKLM:\'.Length)
+    $rights = [Security.AccessControl.RegistryRights]::ChangePermissions -bor
+        [Security.AccessControl.RegistryRights]::TakeOwnership -bor [Security.AccessControl.RegistryRights]::ReadPermissions
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+        $subkey, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $rights
+    )
+    if (-not $key) { throw 'Could not open the DS218 device credential key to restrict access.' }
+    try {
+        if ($PSVersionTable.PSEdition -eq 'Desktop') { $key.SetAccessControl($AclObject) }
+        else { [Microsoft.Win32.RegistryAclExtensions]::SetAccessControl($key, $AclObject) }
+    }
+    finally { $key.Dispose() }
+}
+
 function Set-JindaMachineUploadCredential {
     param([Parameter(Mandatory)][pscredential]$Credential)
 
@@ -329,7 +347,7 @@ function Set-JindaMachineUploadCredential {
         $acl.AddAccessRule($rule)
     }
     if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path -ErrorAction Stop | Out-Null }
-    Set-Acl -LiteralPath $path -AclObject $acl -ErrorAction Stop
+    Set-JindaMachineUploadCredentialAcl -AclObject $acl
 
     Add-Type -AssemblyName System.Security
     $record = @{ UserName = $Credential.UserName; Password = $Credential.GetNetworkCredential().Password }
@@ -373,6 +391,23 @@ function Get-JindaUploadCredential {
     return $credential
 }
 
+function Get-JindaLogEndpointArguments {
+    @('--proto', '=https', '--noproxy', '*',
+        '--resolve', 'jinda-logs.ds218ac.synology.me:443:100.111.212.67',
+        'https://jinda-logs.ds218ac.synology.me/')
+}
+
+function Test-JindaLogEndpoint {
+    $curl = Get-Command -Name curl.exe -CommandType Application -ErrorAction SilentlyContinue
+    if (-not $curl) { return $false }
+    $endpoint = Get-JindaLogEndpointArguments
+    $PSNativeCommandUseErrorActionPreference = $false
+    $status = & $curl.Source --disable --head --silent --output NUL --write-out '%{http_code}' `
+        --connect-timeout 4 --max-time 5 @endpoint
+    # The upload receiver returns 405 for HEAD after validating the TLS host and ingress.
+    return ($LASTEXITCODE -eq 0 -and $status -eq '405')
+}
+
 function Send-JindaSetupLog {
     param([string]$Path, [string]$Name, [pscredential]$Credential)
 
@@ -381,12 +416,11 @@ function Send-JindaSetupLog {
     $pair = '{0}:{1}' -f $credential.UserName, $credential.GetNetworkCredential().Password
     $authorization = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pair))
     $curl = Get-Command -Name curl.exe -CommandType Application -ErrorAction Stop
+    $endpoint = Get-JindaLogEndpointArguments
     $curlConfig = 'header = "Authorization: Basic {0}"' -f $authorization
     $PSNativeCommandUseErrorActionPreference = $false
     $status = $curlConfig | & $curl.Source --disable --config - --silent --output NUL --write-out '%{http_code}' `
-        --proto '=https' --noproxy '*' --resolve 'jinda-logs.ds218ac.synology.me:443:100.111.212.67' `
-        --connect-timeout 4 --max-time 25 --header "X-Jinda-Log: $Name" --data-binary "@$Path" `
-        'https://jinda-logs.ds218ac.synology.me/'
+        --connect-timeout 4 --max-time 25 --header "X-Jinda-Log: $Name" --data-binary "@$Path" @endpoint
     if ($status -eq '401') {
         throw [UnauthorizedAccessException]::new('The DS218 rejected the upload credential (HTTP 401).')
     }
@@ -396,41 +430,18 @@ function Send-JindaSetupLog {
 }
 
 function Publish-JindaSetupLog {
-    param([string]$Path, [switch]$EnrollCredential)
+    param([string]$Path)
 
     try {
-        $credential = $null
-        try { $credential = Get-JindaUploadCredential }
-        catch {
-            if (-not $EnrollCredential) { throw }
-            Write-Warning "Could not read the stored DS218 credential: $($_.Exception.Message)"
-        }
+        $credential = Get-JindaUploadCredential
+        if (-not $credential) { throw 'The DS218 upload credential has not been provisioned on this PC.' }
         $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
             $_.AddressState -eq 'Preferred' -and $_.IPAddress -notmatch '^(127\.|169\.254\.|0\.)'
         } | Select-Object -ExpandProperty IPAddress -Unique | Sort-Object)
         $addressLabel = if ($addresses) { ($addresses | Select-Object -First 4) -join '_' } else { 'no-ipv4' }
         $computer = $env:COMPUTERNAME -replace '[^a-zA-Z0-9._-]', '_'
         $name = '{0}-{1}-{2}-{3}' -f $computer, $addressLabel, ([guid]::NewGuid().ToString('N')), (Split-Path -Leaf $Path)
-        if ($credential) {
-            try { Send-JindaSetupLog -Path $Path -Name $name -Credential $credential }
-            catch [UnauthorizedAccessException] {
-                if (-not $EnrollCredential) { throw }
-                Write-Warning $_.Exception.Message
-                $credential = $null
-            }
-        }
-        if (-not $credential) {
-            if (-not $EnrollCredential -or -not (Test-JindaInteractiveConsole)) {
-                throw 'No working DS218 upload credential is available. Enter the JindaLogs upload credential during interactive setup on this PC.'
-            }
-            $credential = Get-Credential -Message 'Enter the DS218 JindaLogs upload credential for this PC. Setup saves it after a successful upload.'
-            if (-not $credential) { throw 'DS218 credential entry was cancelled.' }
-            Send-JindaSetupLog -Path $Path -Name $name -Credential $credential
-            try {
-                Set-JindaMachineUploadCredential -Credential $credential
-                Write-Host 'DS218 upload credential saved in encrypted device storage.'
-            } catch { Write-Warning "The log was uploaded but the device credential could not be saved: $($_.Exception.Message)" }
-        }
+        Send-JindaSetupLog -Path $Path -Name $name -Credential $credential
         Write-Host "NAS log saved: $name"
     }
     catch {
@@ -459,7 +470,7 @@ function Invoke-JindaManagedScript {
         [switch]$RuntimeReady,
         [switch]$WindowsPowerShell,
         [scriptblock]$Work,
-        [switch]$EnrollUploadCredential
+        [string]$LogPrefix
     )
     $ErrorActionPreference = 'Stop'
     # WhatIf causes no elevation, download, log creation or settings changes.
@@ -475,8 +486,8 @@ function Invoke-JindaManagedScript {
     try {
         $logFolder = Join-Path $env:LOCALAPPDATA 'JindaOperations\Logs'
         $null = New-Item -ItemType Directory -Path $logFolder -Force
-        $logPrefix = if ($EnrollUploadCredential) { 'init-upload' } else { [IO.Path]::GetFileNameWithoutExtension($ScriptPath) }
-        $logName = '{0}-{1}-{2}.log' -f $logPrefix, (Get-Date -Format 'yyyyMMdd-HHmmss'), $PID
+        if (-not $LogPrefix) { $LogPrefix = [IO.Path]::GetFileNameWithoutExtension($ScriptPath) }
+        $logName = '{0}-{1}-{2}.log' -f $LogPrefix, (Get-Date -Format 'yyyyMMdd-HHmmss'), $PID
         $logPath = Join-Path $logFolder $logName
         $null = Start-Transcript -LiteralPath $logPath -Force
         $transcriptStarted = $true
@@ -494,7 +505,7 @@ function Invoke-JindaManagedScript {
     finally {
         if ($transcriptStarted) {
             $null = Stop-Transcript -ErrorAction SilentlyContinue
-            Publish-JindaSetupLog -Path $logPath -EnrollCredential:$EnrollUploadCredential
+            Publish-JindaSetupLog -Path $logPath
         }
     }
 }
@@ -823,9 +834,13 @@ function Connect-JindaUploadTailscale {
 function Invoke-JindaLogUploadPreparation {
     param([string]$ScriptPath, [string]$Build, [switch]$RuntimeReady)
 
-    Invoke-JindaManagedScript -ScriptPath $ScriptPath -ScriptArguments @('-LogUploadStage', 'Prepare') -RuntimeReady:$RuntimeReady -EnrollUploadCredential -Work {
+    Invoke-JindaManagedScript -ScriptPath $ScriptPath -ScriptArguments @('-LogUploadStage', 'Prepare') -RuntimeReady:$RuntimeReady -LogPrefix 'init-upload' -Work {
         Write-Host $Build
         Write-Host '[START] Prepare Tailscale and HTTPS log upload to the DS218'
+        if (Test-JindaLogEndpoint) {
+            Write-Host 'The DS218 is reachable over HTTPS.'
+            return 0
+        }
         Initialize-JindaUploadTailscale
     }
 }
@@ -1638,7 +1653,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.13.0 | Last modified: 2026-12-16 17:13:46 +01:00'
+    $build = 'Jinda init 1.13.1 | Last modified: 2026-12-16 19:54:10 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false

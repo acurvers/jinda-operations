@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de promptloze logupload en de vroege HTTPS-bereikbaarheidscontrole - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test dat alleen de gekozen energiestap naar de configuratie gaat - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de systeembrede WinRM-MSI, integriteitscontrole en PowerShell-worker - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de vroege DS218-voorbereiding, opgeslagen referentie en logupload bij O en fouten - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -787,7 +788,7 @@ Describe 'Initialization collects the plan before changing the desktop and prese
 }
 
 Describe 'DS218 preparation worker' {
-    It 'prepares Tailscale and uploads the closed enrollment transcript before returning' {
+    BeforeEach {
         $script:preparationEvents = New-Object 'System.Collections.Generic.List[string]'
         Mock Test-JindaAdministrator { $true }
         Mock Get-JindaPowerShell { 'C:\pwsh.exe' }
@@ -797,11 +798,22 @@ Describe 'DS218 preparation worker' {
         Mock Initialize-JindaUploadTailscale { $script:preparationEvents.Add('tailscale'); 3010 }
         Mock Stop-Transcript { $script:preparationEvents.Add('close-log') }
         Mock Publish-JindaSetupLog { $script:preparationEvents.Add('publish') }
+    }
+
+    It 'prepares Tailscale when the upload endpoint is unreachable and publishes the closed transcript' {
+        Mock Test-JindaLogEndpoint { $false }
         Invoke-JindaLogUploadPreparation -ScriptPath 'C:\init.ps1' -Build 'test build' | Should Be 3010
         ($script:preparationEvents -join ',') | Should Be 'start-log,tailscale,close-log,publish'
         Assert-MockCalled Publish-JindaSetupLog -Times 1 -Exactly -Scope It -ParameterFilter {
-            $EnrollCredential -and $Path -like '*\init-upload-*.log'
+            $Path -like '*\init-upload-*.log'
         }
+    }
+
+    It 'skips Tailscale startup when the DS218 already answers over HTTPS' {
+        Mock Test-JindaLogEndpoint { $true }
+        Invoke-JindaLogUploadPreparation -ScriptPath 'C:\init.ps1' -Build 'test build' | Should Be 0
+        ($script:preparationEvents -join ',') | Should Be 'start-log,close-log,publish'
+        Assert-MockCalled Initialize-JindaUploadTailscale -Times 0 -Exactly -Scope It
     }
 }
 
@@ -928,8 +940,7 @@ Describe 'DS218 transcript publication' {
             [pscredential]::new('demo-test', (ConvertTo-SecureString 'mock-password' -AsPlainText -Force))
         }
         Mock Get-NetIPAddress {}
-        Mock Test-JindaInteractiveConsole { $true }
-        Mock Get-Credential { [pscredential]::new('demo-new', (ConvertTo-SecureString 'mock-new-password' -AsPlainText -Force)) }
+        Mock Get-Credential { throw 'Unexpected credential prompt' }
         Mock Set-JindaMachineUploadCredential {}
     }
 
@@ -960,44 +971,22 @@ Describe 'DS218 transcript publication' {
         Assert-MockCalled Write-Warning -Times 1 -Exactly -Scope It -ParameterFilter { $Message -like '*C:\Temp\init.log*' }
     }
 
-    It 'asks for the existing credential during early preparation and saves it only after successful upload' {
-        Mock Get-JindaUploadCredential {}
-        $script:initialUploadComplete = $false
-        Mock Send-JindaSetupLog { $script:initialUploadComplete = $true }
-        Publish-JindaSetupLog -Path 'C:\Temp\init-upload.log' -EnrollCredential
-        Assert-MockCalled Get-Credential -Times 1 -Exactly -Scope It
-        Assert-MockCalled Send-JindaSetupLog -Times 1 -Exactly -Scope It -ParameterFilter { $Credential.UserName -eq 'demo-new' }
-        Assert-MockCalled Set-JindaMachineUploadCredential -Times 1 -Exactly -Scope It -ParameterFilter {
-            $script:initialUploadComplete -and $Credential.UserName -eq 'demo-new'
-        }
-    }
-
     It 'uses the existing device credential during preparation without prompting' {
         Mock Send-JindaSetupLog {}
-        Publish-JindaSetupLog -Path 'C:\Temp\init-upload.log' -EnrollCredential
+        Publish-JindaSetupLog -Path 'C:\Temp\init-upload.log'
         Assert-MockCalled Send-JindaSetupLog -Times 1 -Exactly -Scope It -ParameterFilter { $Credential.UserName -eq 'demo-test' }
         Assert-MockCalled Get-Credential -Times 0 -Exactly -Scope It
         Assert-MockCalled Set-JindaMachineUploadCredential -Times 0 -Exactly -Scope It
     }
 
-    It 'replaces a rejected credential only during preparation and after the new upload succeeds' {
-        Mock Send-JindaSetupLog {}
-        Mock Send-JindaSetupLog { throw [UnauthorizedAccessException]::new('HTTP 401') } -ParameterFilter { $Credential.UserName -eq 'demo-test' }
+    It 'keeps the transcript after HTTP 401 without prompting or replacing the stored credential' {
+        Mock Send-JindaSetupLog { throw [UnauthorizedAccessException]::new('HTTP 401') }
         Mock Write-Warning {}
-        Publish-JindaSetupLog -Path 'C:\Temp\init-upload.log' -EnrollCredential
-        Assert-MockCalled Get-Credential -Times 1 -Exactly -Scope It
-        Assert-MockCalled Send-JindaSetupLog -Times 2 -Exactly -Scope It
-        Assert-MockCalled Set-JindaMachineUploadCredential -Times 1 -Exactly -Scope It -ParameterFilter { $Credential.UserName -eq 'demo-new' }
-    }
-
-    It 'keeps an unreachable upload local without persisting an unverified new credential' {
-        Mock Get-JindaUploadCredential {}
-        Mock Send-JindaSetupLog { throw 'Network unavailable' }
-        Mock Write-Warning {}
-        Publish-JindaSetupLog -Path 'C:\Temp\init-upload.log' -EnrollCredential
-        Assert-MockCalled Get-Credential -Times 1 -Exactly -Scope It
+        Publish-JindaSetupLog -Path 'C:\Temp\init-upload.log'
+        Assert-MockCalled Send-JindaSetupLog -Times 1 -Exactly -Scope It
+        Assert-MockCalled Get-Credential -Times 0 -Exactly -Scope It
         Assert-MockCalled Set-JindaMachineUploadCredential -Times 0 -Exactly -Scope It
-        Assert-MockCalled Write-Warning -Times 1 -Exactly -Scope It -ParameterFilter { $Message -like '*Local copy: C:\Temp\init-upload.log*' }
+        Assert-MockCalled Write-Warning -Times 1 -Exactly -Scope It -ParameterFilter { $Message -like '*Local copy: C:\Temp\init-upload.log*HTTP 401*' }
     }
 }
 
@@ -1018,23 +1007,46 @@ Describe 'Win11Debloat launcher' {
 function Invoke-JindaTestLogCurl {
     $script:logCurlConfiguration = @($input)
     $script:logCurlArguments = $args
-    $global:LASTEXITCODE = 0
-    '201'
+    $global:LASTEXITCODE = $script:logCurlExitCode
+    $script:logCurlStatus
 }
 
 Describe 'DS218 HTTPS setup log upload' {
+    BeforeEach {
+        $script:logCurlExitCode = 0
+        $script:logCurlStatus = '201'
+        Mock Get-Command { [pscustomobject]@{ Source = 'Invoke-JindaTestLogCurl' } } -ParameterFilter { $Name -eq 'curl.exe' }
+    }
+
     It 'provides Basic authentication through stdin and validates the endpoint result' {
         Mock Test-JindaAdministrator { $false }
         Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like '*JindaLogs.credential.xml' }
         Mock Import-Clixml {
             [pscredential]::new('demo-test', (ConvertTo-SecureString 'mock-password' -AsPlainText -Force))
         }
-        Mock Get-Command { [pscustomobject]@{ Source = 'Invoke-JindaTestLogCurl' } } -ParameterFilter { $Name -eq 'curl.exe' }
         Send-JindaSetupLog -Path 'C:\Temp\init.log' -Name 'DEMO-test.log'
         $script:logCurlConfiguration[0] | Should Be 'header = "Authorization: Basic ZGVtby10ZXN0Om1vY2stcGFzc3dvcmQ="'
         ($script:logCurlArguments -join ' ') | Should Not Match 'mock-password|ZGVtby'
         ($script:logCurlArguments -join ' ') | Should Match 'https://jinda-logs\.ds218ac\.synology\.me/'
         ($script:logCurlArguments -contains '--insecure') | Should Be $false
+    }
+
+    It 'checks the upload endpoint over HTTPS without sending a credential or uploading a file' {
+        $script:logCurlStatus = '405'
+        Test-JindaLogEndpoint | Should Be $true
+        ($script:logCurlArguments -contains '--head') | Should Be $true
+        ($script:logCurlArguments -contains 'jinda-logs.ds218ac.synology.me:443:100.111.212.67') | Should Be $true
+        ($script:logCurlArguments -contains 'https://jinda-logs.ds218ac.synology.me/') | Should Be $true
+        ($script:logCurlArguments -join ' ') | Should Not Match 'Authorization|--config|--data-binary|--insecure'
+        $script:logCurlConfiguration.Count | Should Be 0
+    }
+
+    It 'requires the expected response and a successful TLS connection' {
+        $script:logCurlStatus = '404'
+        Test-JindaLogEndpoint | Should Be $false
+        $script:logCurlStatus = '405'
+        $script:logCurlExitCode = 60
+        Test-JindaLogEndpoint | Should Be $false
     }
 }
 
@@ -1043,14 +1055,14 @@ Describe 'DS218 device provisioning without an installer prompt' {
         $script:encryptedUpload = $null
         Mock Test-JindaAdministrator { $true }
         Mock Test-Path { $true } -ParameterFilter { $LiteralPath -eq 'HKLM:\SOFTWARE\JindaLogsUpload' }
-        Mock Set-Acl {}
+        Mock Set-JindaMachineUploadCredentialAcl {}
         Mock New-ItemProperty { $script:encryptedUpload = $Value } -ParameterFilter {
             $LiteralPath -eq 'HKLM:\SOFTWARE\JindaLogsUpload' -and $PropertyType -eq 'Binary'
         }
         Mock Get-ItemPropertyValue { return ,$script:encryptedUpload } -ParameterFilter { $LiteralPath -eq 'HKLM:\SOFTWARE\JindaLogsUpload' }
         $credential = [pscredential]::new('demo-test', (ConvertTo-SecureString 'mock-password' -AsPlainText -Force))
         Set-JindaMachineUploadCredential -Credential $credential
-        Assert-MockCalled Set-Acl -Times 1 -Exactly -Scope It -ParameterFilter {
+        Assert-MockCalled Set-JindaMachineUploadCredentialAcl -Times 1 -Exactly -Scope It -ParameterFilter {
             $AclObject.AreAccessRulesProtected -and
             (($AclObject.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
                 ForEach-Object { $_.IdentityReference.Value } | Sort-Object) -join ',') -eq 'S-1-5-18,S-1-5-32-544'

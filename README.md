@@ -26,11 +26,12 @@ voor de afsluitende accolade; standaard kiest init US-International.
 
 ## Keuzes vooraf
 
-Init bereidt vóór de setupkeuzes de HTTPS-logupload naar de DS218 voor. Zo nodig
-installeert init Tailscale en opent het de aanmelding. Vraagt de DS218 om een
-uploadreferentie op een nieuwe pc, dan voer je de bestaande JindaLogs-gegevens in.
-Na een geslaagde upload bewaart init die versleuteld op de pc. Ook bij keuze O
-of bij een fout probeert init het setuplog te uploaden. De lokale kopie blijft bewaard.
+Init controleert vóór de setupkeuzes of de DS218 via HTTPS bereikbaar is. Zo nodig
+installeert init Tailscale en opent het de Tailscale-aanmelding.
+Een beheerder plaatst de versleutelde JindaLogs-apparaatreferentie vooraf met
+`Set-JindaMachineUploadCredential`. Bestaande versleutelde gebruikersreferenties blijven bruikbaar.
+Ook bij keuze O of een fout probeert init het setuplog te uploaden. Ontbreekt de
+referentie of weigert de NAS die, dan gaat setup verder met de lokale kopie.
 
 Init biedt Windows Hello aan vanuit de sessie van de ingelogde gebruiker.
 De setupkeuzes komen vóór de software-installatie en Windows-configuratie.
