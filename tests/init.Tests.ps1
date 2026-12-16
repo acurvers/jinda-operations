@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de eindrapportage van remote toegang, luisteradressen en regelfilters - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de beveiligde apparaatreferentie en upload zonder credentialprompt - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de O-keuzes, afhankelijkheden en het meenemen van het plan bij UAC - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de eenmalige NAS-referentie en de optionele Tailscale-installatie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -705,6 +706,7 @@ Describe 'Initialization collects the plan before changing the desktop and prese
         Mock Uninstall-JindaDiscord { $script:entryEvents.Add('discord') }
         Mock Invoke-JindaWindowsHelloPinSetup { $script:entryEvents.Add('pin'); 'Settings opened' }
         Mock Invoke-JindaInitialization { 0 }
+        Mock Write-JindaRemoteAccessSummary { $script:entryEvents.Add('summary') }
         Mock Get-JindaPowerShell { 'C:\Program Files\PowerShell\7\pwsh.exe' }
         Mock Get-JindaCurrentPowerShell { 'C:\Program Files\PowerShell\7\pwsh.exe' }
         Mock Test-JindaAdministrator { $false }
@@ -728,12 +730,21 @@ Describe 'Initialization collects the plan before changing the desktop and prese
         Mock Test-JindaAdministrator { $true }
         $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($script:entryPlan | ConvertTo-Json -Compress)))
         & $script:initEntry -RuntimeReady -SetupPlan $encoded -RepairWinGet -Keyboard US -WindowsHelloStatus 'Settings opened'
-        $script:entryEvents.Count | Should Be 1
-        $script:entryEvents[0] | Should Be 'transcript'
+        ($script:entryEvents -join ',') | Should Be 'transcript,summary'
         Assert-MockCalled Invoke-JindaInitialization -Times 1 -Exactly -Scope It -ParameterFilter {
             $SetupOptions.InstallTailscale -and $SetupOptions.LanIPAddress -eq '10.20.30.40' -and
             $Keyboard -eq 'US' -and $RepairWinGet -and $WindowsHelloStatus -eq 'Settings opened'
         }
+    }
+
+    It 'writes the summary even if the administrator worker fails' {
+        Mock Test-JindaAdministrator { $true }
+        Mock Invoke-JindaInitialization { throw 'Synthetic initialization error' }
+        Mock Write-Host {}
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($script:entryPlan | ConvertTo-Json -Compress)))
+        & $script:initEntry -RuntimeReady -SetupPlan $encoded
+        ($script:entryEvents -join ',') | Should Be 'transcript,summary'
+        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -eq 'ERROR: Synthetic initialization error' }
     }
 
     It 'skips planning and all side effects in WhatIf mode' {
@@ -746,7 +757,7 @@ Describe 'Initialization collects the plan before changing the desktop and prese
     It 'runs a user-only step without launching the administrator worker or uploading logs' {
         Set-JindaOnlyStep -Options $script:entryPlan -Step DisableRecommendationsAndOffers
         & $script:initEntry -RepairWinGet
-        ($script:entryEvents -join ',') | Should Be 'choices,dependencies,lan,transcript,privacy'
+        ($script:entryEvents -join ',') | Should Be 'choices,dependencies,lan,transcript,privacy,summary'
         Assert-MockCalled Invoke-JindaChildProcess -Times 0 -Exactly -Scope It
         Assert-MockCalled Publish-JindaSetupLog -Times 0 -Exactly -Scope It
     }
@@ -764,6 +775,95 @@ Describe 'Initialization collects the plan before changing the desktop and prese
         $decoded.DisableRecommendationsAndOffers | Should Be $false
         ($script:relayedArguments -contains '-RepairWinGet') | Should Be $false
         Assert-MockCalled Publish-JindaSetupLog -Times 0 -Exactly -Scope It
+    }
+}
+
+Describe 'Remote access summary' {
+    BeforeEach {
+        $script:summaryLines = New-Object 'System.Collections.Generic.List[string]'
+        Mock Write-Host { $script:summaryLines.Add([string]$Object) }
+        Mock Write-Warning { $script:summaryLines.Add([string]$Message) }
+        Mock Get-CimInstance {
+            [pscustomobject]@{ Name = 'TermService'; State = 'Running'; StartMode = 'Auto'; ProcessId = 210 }
+            [pscustomobject]@{ Name = 'sshd'; State = 'Running'; StartMode = 'Auto'; ProcessId = 220 }
+            [pscustomobject]@{ Name = 'WinRM'; State = 'Running'; StartMode = 'Auto'; ProcessId = 230 }
+        }
+        Mock Get-NetTCPConnection {
+            [pscustomobject]@{ LocalAddress = '0.0.0.0'; LocalPort = 3390; OwningProcess = 210 }
+            [pscustomobject]@{ LocalAddress = '::'; LocalPort = 2222; OwningProcess = 220 }
+            [pscustomobject]@{ LocalAddress = '0.0.0.0'; LocalPort = 22; OwningProcess = 999 }
+            [pscustomobject]@{ LocalAddress = '0.0.0.0'; LocalPort = 5985; OwningProcess = 4 }
+        }
+        Mock Get-NetUDPEndpoint {
+            [pscustomobject]@{ LocalAddress = '::'; LocalPort = 3390; OwningProcess = 210 }
+        }
+        Mock Get-ItemPropertyValue { 3390 }
+        Mock Get-WSManInstance {
+            [pscustomobject]@{ Enabled = 'true'; Transport = 'HTTPS'; Port = 5987; ListeningOn = @('192.168.52.44, 100.92.8.12', '::1') }
+            [pscustomobject]@{ Enabled = 'false'; Transport = 'HTTP'; Port = 5985; ListeningOn = @('192.168.52.44') }
+        }
+        Mock Get-NetFirewallRule {}
+    }
+
+    It 'shows the actual RDP and SSH sockets and the enabled WinRM listening addresses' {
+        Write-JindaRemoteAccessSummary
+        $summary = $script:summaryLines -join [Environment]::NewLine
+        $summary | Should Match 'RDP \(TermService\) - Running'
+        $summary | Should Match 'OpenSSH \(sshd\) - Running'
+        $summary | Should Match 'WinRM \(WinRM\) - Running'
+        $summary | Should Match 'TCP 0\.0\.0\.0:3390'
+        $summary | Should Match 'UDP \[::\]:3390'
+        $summary | Should Match 'TCP \[::\]:2222'
+        $summary | Should Match 'TCP/HTTPS 192\.168\.52\.44:5987'
+        $summary | Should Match 'TCP/HTTPS 100\.92\.8\.12:5987'
+        $summary | Should Match 'TCP/HTTPS \[::1\]:5987'
+        $summary | Should Not Match ':22\b|:5985\b'
+    }
+
+    It 'prints the enforcement status and scope of the matching effective rules' {
+        Mock Get-NetFirewallRule {
+            $definitions = @(
+                @{ Name = 'OpenSSH-Server-In-TCP'; Enabled = 'True'; Action = 'Allow'; Profile = 'Any'; EnforcementStatus = 'Full' }
+                @{ Name = 'RemoteDesktop-UserMode-In-TCP'; Enabled = 'False'; Action = 'Allow'; Profile = 'Private'; EnforcementStatus = 'DisabledObject' }
+                @{ Name = 'Unrelated-Rule'; Enabled = 'True'; Action = 'Allow'; Profile = 'Any'; EnforcementStatus = 'Full' }
+            )
+            foreach ($definition in $definitions) {
+                $rule = [Microsoft.Management.Infrastructure.CimInstance]::new('JindaTestFirewallRule')
+                Add-Member -InputObject $rule -NotePropertyMembers $definition
+                $rule.PSObject.TypeNames.Insert(0, 'Microsoft.Management.Infrastructure.CimInstance#root/standardcimv2/MSFT_NetFirewallRule')
+                $rule
+            }
+        }
+        Mock Get-NetFirewallAddressFilter {
+            [pscustomobject]@{ LocalAddress = '192.168.52.44'; RemoteAddress = @('10.6.0.0/24', '100.92.8.12') }
+        }
+        Mock Get-NetFirewallPortFilter { [pscustomobject]@{ Protocol = 'TCP'; LocalPort = '22' } }
+        Mock Get-NetFirewallInterfaceFilter { [pscustomobject]@{ InterfaceAlias = 'Ethernet' } }
+        Write-JindaRemoteAccessSummary
+        $summary = $script:summaryLines -join [Environment]::NewLine
+        $summary | Should Match 'OpenSSH-Server-In-TCP \| enabled True \| Allow \| profile Any \| enforcement Full'
+        $summary | Should Match 'RemoteDesktop-UserMode-In-TCP \| enabled False \| Allow \| profile Private \| enforcement DisabledObject'
+        $summary | Should Match 'TCP 22 \| interface Ethernet \| local 192\.168\.52\.44 \| remote 10\.6\.0\.0/24, 100\.92\.8\.12'
+        $summary | Should Not Match 'Unrelated-Rule'
+        Assert-MockCalled Get-NetFirewallRule -Times 1 -Exactly -Scope It -ParameterFilter {
+            $PolicyStore -eq 'ActiveStore' -and $Direction -eq 'Inbound'
+        }
+    }
+
+    It 'reports stopped or missing services and keeps going without WinRM read permissions' {
+        Mock Get-CimInstance {
+            [pscustomobject]@{ Name = 'TermService'; State = 'Stopped'; StartMode = 'Manual'; ProcessId = 0 }
+            [pscustomobject]@{ Name = 'WinRM'; State = 'Running'; StartMode = 'Auto'; ProcessId = 230 }
+        }
+        Mock Get-WSManInstance { throw 'Access is denied' }
+        Write-JindaRemoteAccessSummary
+        $summary = $script:summaryLines -join [Environment]::NewLine
+        $summary | Should Match 'RDP \(TermService\) - Stopped'
+        $summary | Should Match 'OpenSSH \(sshd\) - not installed'
+        $summary | Should Match 'Could not read WinRM listener configuration: Access is denied'
+        $summary | Should Match 'TCP 0\.0\.0\.0:5985'
+        $summary | Should Match 'No matching inbound rules found'
+        $summary | Should Not Match ':3390\b|:2222\b'
     }
 }
 

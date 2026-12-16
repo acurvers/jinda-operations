@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Toon achteraf de RDP-, SSH- en WinRM-status en de beheerde inkomende regels - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Lees de NAS-uploadreferentie uit beveiligde apparaatopslag zonder setupvraag - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Laat O uitsluitend de gekozen installatiestap uitvoeren - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Vraag eenmalig om de NAS-uploadreferentie en bied Tailscale apart aan - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -31,6 +32,7 @@ An administrator can provision the device credential separately with Set-JindaMa
 Setup also accepts existing per-user credentials in %LOCALAPPDATA%\JindaOperations\JindaLogs.credential.xml.
 Interactive setup can open Win11Debloat in a separate window without waiting for it.
 At each setup choice, O selects only that step and clears the earlier selections.
+The final report shows the remote access services, listener addresses and inbound rules managed by setup.
 .PARAMETER Keyboard
 USInternational (default) or US.
 .PARAMETER RepairWinGet
@@ -1047,6 +1049,109 @@ function Resolve-JindaSetupDependencies {
     }
 }
 
+function Write-JindaListenEndpoints {
+    param([string]$Protocol, [object[]]$Endpoints)
+
+    foreach ($endpoint in ($Endpoints | Sort-Object LocalPort, LocalAddress -Unique)) {
+        $address = [string]$endpoint.LocalAddress
+        if ($address.Contains(':')) { $address = "[$address]" }
+        Write-Host ('  {0} {1}:{2}' -f $Protocol, $address, $endpoint.LocalPort)
+    }
+}
+
+function Write-JindaRemoteAccessSummary {
+    Write-Host ''
+    Write-Host "Remote access status on $env:COMPUTERNAME"
+    $services = $null
+    try {
+        $services = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='TermService' OR Name='sshd' OR Name='WinRM'" -ErrorAction Stop)
+    } catch { Write-Warning "Could not read service status: $($_.Exception.Message)" }
+    $tcpListeners = $null
+    try { $tcpListeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop) }
+    catch { Write-Warning "Could not read TCP listeners: $($_.Exception.Message)" }
+
+    $serviceNames = [ordered]@{ TermService = 'RDP'; sshd = 'OpenSSH'; WinRM = 'WinRM' }
+    foreach ($name in $serviceNames.Keys) {
+        $label = "$($serviceNames[$name]) ($name)"
+        if ($null -eq $services) {
+            Write-Host "$label - status unavailable"
+            continue
+        }
+        $service = $services | Where-Object Name -eq $name | Select-Object -First 1
+        if (-not $service) {
+            Write-Host "$label - not installed"
+            continue
+        }
+        Write-Host "$label - $($service.State) (startup $($service.StartMode))"
+        if ($service.State -ne 'Running') { continue }
+
+        switch ($name) {
+            'TermService' {
+                try {
+                    $rdpPort = Get-ItemPropertyValue -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name PortNumber -ErrorAction Stop
+                    $rdpTcp = @($tcpListeners | Where-Object { $_.LocalPort -eq $rdpPort -and $_.OwningProcess -in @($service.ProcessId, 4) })
+                    if ($rdpTcp.Count) { Write-JindaListenEndpoints -Protocol TCP -Endpoints $rdpTcp }
+                    elseif ($null -ne $tcpListeners) { Write-Host "  No TCP listener found for RDP on port $rdpPort." }
+                    $rdpUdp = @(Get-NetUDPEndpoint -ErrorAction Stop |
+                        Where-Object { $_.LocalPort -eq $rdpPort -and $_.OwningProcess -in @($service.ProcessId, 4) })
+                    Write-JindaListenEndpoints -Protocol UDP -Endpoints $rdpUdp
+                } catch { Write-Warning "Could not read all RDP listener details: $($_.Exception.Message)" }
+            }
+            'sshd' {
+                $sshTcp = @($tcpListeners | Where-Object OwningProcess -eq $service.ProcessId)
+                if ($sshTcp.Count) { Write-JindaListenEndpoints -Protocol TCP -Endpoints $sshTcp }
+                elseif ($null -ne $tcpListeners) { Write-Host '  No TCP listener found for sshd.' }
+            }
+            'WinRM' {
+                try {
+                    $sessionOption = New-WSManSessionOption -OperationTimeout 3000
+                    $listeners = @(Get-WSManInstance -ResourceURI winrm/config/listener -Enumerate -SessionOption $sessionOption -ErrorAction Stop |
+                        Where-Object { [string]$_.Enabled -eq 'true' })
+                    if (-not $listeners.Count) { Write-Host '  No enabled WinRM listeners found.' }
+                    foreach ($listener in $listeners) {
+                        $protocol = "TCP/$($listener.Transport)"
+                        $bound = @(foreach ($address in ([string[]]$listener.ListeningOn -split ',\s*')) {
+                            if ($address) { [pscustomobject]@{ LocalAddress = [string]$address; LocalPort = $listener.Port } }
+                        })
+                        if ($bound.Count) { Write-JindaListenEndpoints -Protocol $protocol -Endpoints $bound }
+                        else { Write-Host "  $protocol port $($listener.Port) - no listening addresses reported." }
+                    }
+                } catch {
+                    Write-Warning "Could not read WinRM listener configuration: $($_.Exception.Message)"
+                    $winrmTcp = @($tcpListeners | Where-Object { $_.LocalPort -in @(5985, 5986) -and $_.OwningProcess -in @($service.ProcessId, 4) })
+                    if ($winrmTcp.Count) {
+                        Write-Host '  Observed TCP sockets on the standard WinRM ports:'
+                        Write-JindaListenEndpoints -Protocol TCP -Endpoints $winrmTcp
+                    }
+                }
+            }
+        }
+    }
+
+    Write-Host ''
+    Write-Host "Windows Defender Firewall with Advanced Security on $env:COMPUTERNAME (ActiveStore)"
+    try {
+        $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -ErrorAction Stop |
+            Where-Object { $_.Name -like 'RemoteDesktop*' -or $_.Name -like 'WINRM-*' -or
+                $_.Name -in @('OpenSSH-Server-In-TCP', 'Jinda-LAN-WireGuard-ICMPv4-In') } | Sort-Object Name)
+        if (-not $rules.Count) { Write-Host '  No matching inbound rules found.' }
+        foreach ($rule in $rules) {
+            $enforcement = $rule.EnforcementStatus -join ', '
+            if (-not $enforcement) { $enforcement = 'unavailable' }
+            Write-Host ('  {0} | enabled {1} | {2} | profile {3} | enforcement {4}' -f
+                $rule.Name, $rule.Enabled, $rule.Action, $rule.Profile, $enforcement)
+            try {
+                $address = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $rule -ErrorAction Stop
+                $port = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rule -ErrorAction Stop
+                $interface = Get-NetFirewallInterfaceFilter -AssociatedNetFirewallRule $rule -ErrorAction Stop
+                Write-Host ('    {0} {1} | interface {2} | local {3} | remote {4}' -f
+                    $port.Protocol, ($port.LocalPort -join ', '), ($interface.InterfaceAlias -join ', '),
+                    ($address.LocalAddress -join ', '), ($address.RemoteAddress -join ', '))
+            } catch { Write-Warning "Could not read filters for $($rule.Name): $($_.Exception.Message)" }
+        }
+    } catch { Write-Warning "Could not read the active inbound rules: $($_.Exception.Message)" }
+}
+
 function Invoke-JindaInitialization {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -1282,8 +1387,9 @@ if ($MyInvocation.InvocationName -ne '.') {
     $startupTranscript = $false
     $options = $null
     $exitCode = 1
+    $userOnlySteps = @('DisableRecommendationsAndOffers', 'RemoveUserDiscord', 'WindowsHelloPin')
     try {
-        if (-not $RuntimeReady) { Write-Host "Jinda init 1.8.1 | Last modified: 2026-12-16 12:50:03 +01:00" }
+        if (-not $RuntimeReady) { Write-Host "Jinda init 1.9.0 | Last modified: 2026-12-16 16:06:03 +01:00" }
         if ($WhatIfPreference) {
             $exitCode = Invoke-JindaInitialization -WhatIf
         } elseif (-not $RuntimeReady) {
@@ -1304,12 +1410,16 @@ if ($MyInvocation.InvocationName -ne '.') {
                 $startupLog = $null
                 Write-Warning "Could not start the pre-UAC log: $($_.Exception.Message)"
             }
-            if ($options.DisableRecommendationsAndOffers) { Disable-JindaRecommendationsAndOffers }
-            if ($options.RemoveUserDiscord) {
-                if ($options.RegisterWinGet -and (Test-JindaWinGetRegistrationNeeded)) { Register-JindaExistingWinGet }
-                Uninstall-JindaDiscord -Scope user
+            try {
+                if ($options.DisableRecommendationsAndOffers) { Disable-JindaRecommendationsAndOffers }
+                if ($options.RemoveUserDiscord) {
+                    if ($options.RegisterWinGet -and (Test-JindaWinGetRegistrationNeeded)) { Register-JindaExistingWinGet }
+                    Uninstall-JindaDiscord -Scope user
+                }
+                if ($options.WindowsHelloPin) { $WindowsHelloStatus = Invoke-JindaWindowsHelloPinSetup -Choice Yes }
+            } finally {
+                if ($options.OnlyStep -in $userOnlySteps) { Write-JindaRemoteAccessSummary }
             }
-            if ($options.WindowsHelloPin) { $WindowsHelloStatus = Invoke-JindaWindowsHelloPinSetup -Choice Yes }
         } else {
             if (-not $SetupPlan) { throw 'Relaunch setup from its normal start command to select the options first.' }
             $options = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($SetupPlan)) | ConvertFrom-Json -ErrorAction Stop
@@ -1319,7 +1429,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             $startupTranscript = $false
         }
         if ($options) {
-            if ($options.OnlyStep -in @('DisableRecommendationsAndOffers', 'RemoveUserDiscord', 'WindowsHelloPin')) {
+            if ($options.OnlyStep -in $userOnlySteps) {
                 $exitCode = 0
             } else {
                 $planJson = $options | ConvertTo-Json -Compress
@@ -1328,7 +1438,9 @@ if ($MyInvocation.InvocationName -ne '.') {
                 if ($RepairWinGet -and -not $options.OnlyStep) { $scriptArguments += '-RepairWinGet' }
                 if ($SshPublicKey -and (-not $options.OnlyStep -or $options.OpenSSH)) { $scriptArguments += @('-SshPublicKey', $SshPublicKey) }
                 $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -LocalLogOnly:([bool]$options.OnlyStep) -Work {
-                    Invoke-JindaInitialization -Keyboard $Keyboard -RepairWinGet:$RepairWinGet -SshPublicKey $SshPublicKey -WindowsHelloStatus $WindowsHelloStatus -SetupOptions $options
+                    try {
+                        Invoke-JindaInitialization -Keyboard $Keyboard -RepairWinGet:$RepairWinGet -SshPublicKey $SshPublicKey -WindowsHelloStatus $WindowsHelloStatus -SetupOptions $options
+                    } finally { Write-JindaRemoteAccessSummary }
                 }
             }
         }
