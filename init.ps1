@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Configureer gekozen RDP en WinRM vóór de installatie van OpenSSH - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Bied verwijdering van PowerShell 7 uit de Store aan na controle van de systeembrede LTS-MSI - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Gebruik vooraf geplaatste uploadgegevens zonder prompt en controleer de HTTPS-route vóór Tailscale-aanmelding - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Bied uitschakelen van automatisch slapen op netstroom aan als Y/N/O-stap - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -1514,7 +1515,9 @@ function Invoke-JindaInitialization {
     $installAppsSelected = $options.InstallEssentialApps -or $options.InstallOptionalApps
     $closeVSCodeOnly = $onlyStep -eq 'CloseVSCodeForUpdate' -and $options.CloseVSCodeForUpdate
     $wingetAppsSelected = $installAppsSelected -or $options.InstallPowerShell7 -or $options.InstallClamAV
-    $installSoftwareSelected = $installAppsSelected -or $options.InstallPowerShell7 -or $options.InstallClamAV -or $options.InstallYodeck -or $options.InstallXibo -or $options.OpenSSH -or $closeVSCodeOnly
+    $deferOpenSSH = $options.OpenSSH -and ($options.RemoteDesktop -or $options.PowerShellRemoting)
+    $installSoftwareSelected = $wingetAppsSelected -or $options.InstallYodeck -or $options.InstallXibo -or
+        ($options.OpenSSH -and -not $deferOpenSSH) -or $closeVSCodeOnly
     $configureWindows = -not $onlyStep -or $options.RemoteDesktop -or $options.PowerShellRemoting -or
         $options.RemoveBundledApps -or $options.LockChromeDownloads -or $options.KeepPcOnline
     if ($onlyStep -and -not ($installSoftwareSelected -or $configureWindows -or $installWinRMPowerShell7 -or
@@ -1564,13 +1567,20 @@ function Invoke-JindaInitialization {
     if ($SshPublicKey -and -not $options.OpenSSH -and -not $onlyStep) {
         throw 'Select OpenSSH when providing -SshPublicKey.'
     }
+    $sshArguments = @()
+    if ($options.OpenSSH) {
+        if (-not $SshPublicKey) {
+            $SshPublicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIMeP3VEDigCWmNhjGp6BnNldtmax6GKg1Ge5xgJ5lGg salon-oss-admin'
+        }
+        $sshArguments = @('-EnableOpenSSH', '-LanIPAddress', $options.LanIPAddress, '-SshPublicKey', $SshPublicKey)
+    }
     $folder = $PSScriptRoot
     $install = Join-Path $folder 'install-software.ps1'
     $config = Join-Path $folder 'set-windows-english.ps1'
     $requiredScripts = @()
-    if ($installSoftwareSelected) { $requiredScripts += $install }
+    if ($installSoftwareSelected -or $deferOpenSSH) { $requiredScripts += $install }
     if ($configureWindows) { $requiredScripts += $config }
-    if ($installSoftwareSelected -and -not $closeVSCodeOnly) { $requiredScripts += Join-Path $folder 'skip-apps.conf' }
+    if (($installSoftwareSelected -or $deferOpenSSH) -and -not $closeVSCodeOnly) { $requiredScripts += Join-Path $folder 'skip-apps.conf' }
     foreach ($path in $requiredScripts) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
             throw "Incomplete script package: $path is missing. Use the new startup command from the GitHub README."
@@ -1611,12 +1621,7 @@ function Invoke-JindaInitialization {
     if ($installSoftwareSelected) {
         Write-JindaProgress 'Jinda setup: software installation' $setupTimer
         $installArguments = @()
-        if ($options.OpenSSH) {
-            if (-not $SshPublicKey) {
-                $SshPublicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIMeP3VEDigCWmNhjGp6BnNldtmax6GKg1Ge5xgJ5lGg salon-oss-admin'
-            }
-            $installArguments += @('-EnableOpenSSH', '-LanIPAddress', $options.LanIPAddress, '-SshPublicKey', $SshPublicKey)
-        }
+        if (-not $deferOpenSSH) { $installArguments += $sshArguments }
         if (-not $installAppsSelected) { $installArguments += '-SkipApps' }
         elseif (-not $options.InstallOptionalApps) { $installArguments += @('-AppGroup', 'Essential') }
         elseif (-not $options.InstallEssentialApps) { $installArguments += @('-AppGroup', 'Optional') }
@@ -1669,6 +1674,16 @@ function Invoke-JindaInitialization {
             $code
         }
     }
+    $sshCode = 0
+    if ($deferOpenSSH) {
+        Write-JindaProgress 'Jinda setup: OpenSSH after remote access configuration' $setupTimer
+        $sshCode = Invoke-JindaStep 'Install OpenSSH after Windows configuration' {
+            $arguments = $sshArguments + @('-SkipApps', '-SelectedStepsOnly')
+            $code = Invoke-JindaChildProcess -Executable (Get-JindaPowerShell) -ScriptPath $install -ScriptArguments $arguments -NonInteractive
+            if ($code -notin @(0, 3010)) { throw "OpenSSH installation failed (exit code $code) after Windows configuration." }
+            $code
+        }
+    }
     if ($openWin11Debloat -and $options.RemoveBundledApps) {
         Invoke-JindaStep 'Open Win11Debloat in a separate window' { Start-JindaWin11Debloat }
     }
@@ -1692,7 +1707,7 @@ function Invoke-JindaInitialization {
     }
 
     Write-JindaProgress 'Jinda setup: selected steps processed' $setupTimer 100
-    if ($winrmPowerShellCode -eq 3010 -or $installCode -eq 3010 -or $configCode -eq 3010) {
+    if ($winrmPowerShellCode -eq 3010 -or $installCode -eq 3010 -or $configCode -eq 3010 -or $sshCode -eq 3010) {
         Write-Host 'Jinda setup completed. Restart Windows to apply the changes.'
         return 3010
     }
@@ -1702,7 +1717,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.14.0 | Last modified: 2026-12-16 21:07:23 +01:00'
+    $build = 'Jinda init 1.14.1 | Last modified: 2026-12-16 21:22:21 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false

@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de volgorde van RDP, WinRM en OpenSSH en het doorgeven van de OpenSSH-herstartcode - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de LTS-startcontrole en uitgestelde verwijdering van PowerShell 7 uit de Store - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de promptloze logupload en de vroege HTTPS-bereikbaarheidscontrole - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test dat alleen de gekozen energiestap naar de configuratie gaat - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -312,12 +313,12 @@ Describe 'Initialization orchestrates the two existing scripts' {
         }
         Invoke-JindaInitialization -RegisterWinGet No -RepairWinGet | Should Be 0
         $script:initLaunches.Count | Should Be 2
-        ($script:initLaunches[0].Arguments -contains '-EnableOpenSSH') | Should Be $true
-        ($script:initLaunches[0].Arguments -contains '-SkipApps') | Should Be $true
-        $script:initLaunches[0].Arguments -contains '-InstallClamAV' | Should Be $false
-        $script:initLaunches[0].Arguments -contains '-InstallPowerShell7' | Should Be $false
-        $script:initLaunches[0].Arguments -contains '-CloseVSCodeForUpdate' | Should Be $false
-        ($script:initLaunches[1].Arguments -contains '-EnableWinRM') | Should Be $true
+        ($script:initLaunches[0].Arguments -contains '-EnableWinRM') | Should Be $true
+        ($script:initLaunches[1].Arguments -contains '-EnableOpenSSH') | Should Be $true
+        ($script:initLaunches[1].Arguments -contains '-SkipApps') | Should Be $true
+        $script:initLaunches[1].Arguments -contains '-InstallClamAV' | Should Be $false
+        $script:initLaunches[1].Arguments -contains '-InstallPowerShell7' | Should Be $false
+        $script:initLaunches[1].Arguments -contains '-CloseVSCodeForUpdate' | Should Be $false
         Assert-MockCalled Register-JindaExistingWinGet -Times 0 -Exactly -Scope It
         Assert-MockCalled Repair-JindaWinGet -Times 0 -Exactly -Scope It
     }
@@ -598,6 +599,30 @@ Describe 'Initialization orchestrates the two existing scripts' {
         ($script:initLaunches[1].Arguments -join ' ') | Should Be '-Keyboard USInternational'
         Assert-MockCalled Repair-JindaWinGet -Times 0 -Exactly -Scope It
         Assert-MockCalled Test-Path -Times 1 -Exactly -Scope It -ParameterFilter { $LiteralPath -like '*skip-apps.conf' }
+    }
+
+    It 'runs only the OpenSSH worker for an exclusive OpenSSH plan' {
+        $options = [pscustomobject]@{ OnlyStep = 'OpenSSH'; OpenSSH = $true; LanIPAddress = '10.20.30.40' }
+        Invoke-JindaInitialization -SetupOptions $options | Should Be 0
+        $script:initLaunches.Count | Should Be 1
+        $script:initLaunches[0].Path | Should Match 'install-software\.ps1$'
+        ($script:initLaunches[0].Arguments -join ' ') | Should Match '-EnableOpenSSH .* -SkipApps -SelectedStepsOnly$'
+    }
+
+    It 'configures RDP and WinRM before a separate OpenSSH install and preserves its restart code' {
+        $script:initExitCodes = @(0, 0, 3010)
+        $options = [pscustomobject]@{
+            InstallEssentialApps = $true; OpenSSH = $true; RemoteDesktop = $true
+            PowerShellRemoting = $true; LanIPAddress = '10.20.30.40'
+        }
+        Invoke-JindaInitialization -SetupOptions $options -SshPublicKey 'ssh-ed25519 example-key' | Should Be 3010
+        $script:initLaunches.Count | Should Be 3
+        $script:initLaunches[0].Path | Should Match 'install-software\.ps1$'
+        $script:initLaunches[0].Arguments -contains '-EnableOpenSSH' | Should Be $false
+        $script:initLaunches[1].Path | Should Match 'set-windows-english\.ps1$'
+        ($script:initLaunches[1].Arguments -join ' ') | Should Match '-EnableRemoteDesktop -EnableWinRM -LanIPAddress 10\.20\.30\.40'
+        $script:initLaunches[2].Path | Should Match 'install-software\.ps1$'
+        ($script:initLaunches[2].Arguments -join ' ') | Should Be '-EnableOpenSSH -LanIPAddress 10.20.30.40 -SshPublicKey ssh-ed25519 example-key -SkipApps -SelectedStepsOnly'
     }
 
     It 'passes SSH opt-in to the installer alongside ordinary apps' {
