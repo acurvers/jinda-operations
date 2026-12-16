@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Exporteer setup-transcripts optioneel naar een NAS-share - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Bied systeembrede PowerShell 7 aan voor WinRM - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Voeg zes privacykeuzes voor het huidige profiel toe - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Verwijder Discord in de oorspronkelijke gebruikerssessie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -21,6 +22,9 @@ Uses the two scripts from the same GitHub ZIP package and selects PowerShell aga
 after the optional software installation.
 .PARAMETER Keyboard
 USInternational (default) or US.
+.PARAMETER LogShare
+Optional existing UNC folder for copies of setup logs. Defaults to JINDA_LOG_SHARE.
+Uses the Windows account's existing SMB access and keeps the local transcript.
 .PARAMETER RepairWinGet
 Repairs WinGet using Microsoft.WinGet.Client and checks its source before installing
 software. Only runs when this switch is specified and app installation is enabled.
@@ -76,6 +80,7 @@ param(
     [ValidateSet('US', 'USInternational')]
     [string]$Keyboard = 'USInternational',
     [switch]$RepairWinGet,
+    [string]$LogShare = $env:JINDA_LOG_SHARE,
     [ValidateSet('Ask', 'Yes', 'No')][string]$RegisterWinGet = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallApps = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$RemoteDesktop = 'Ask',
@@ -195,8 +200,27 @@ function Invoke-JindaChildProcess {
         }
     }
     $PSNativeCommandUseErrorActionPreference = $false
-    & $Executable @arguments | Out-Host
+    $ErrorActionPreference = 'Continue'
+    & $Executable @arguments 2>&1 | Out-Host
     return $LASTEXITCODE
+}
+
+function Copy-JindaSetupLog {
+    param([string]$Path, [string]$Destination)
+
+    try {
+        $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
+            $_.AddressState -eq 'Preferred' -and $_.IPAddress -notmatch '^(127\.|169\.254\.|0\.)'
+        } | Select-Object -ExpandProperty IPAddress -Unique | Sort-Object)
+        $addressLabel = if ($addresses) { ($addresses | Select-Object -First 4) -join '_' } else { 'no-ipv4' }
+        $computer = $env:COMPUTERNAME -replace '[^a-zA-Z0-9._-]', '_'
+        $name = '{0}-{1}-{2}-{3}' -f $computer, $addressLabel, ([guid]::NewGuid().ToString('N')), (Split-Path -Leaf $Path)
+        Copy-Item -LiteralPath $Path -Destination (Join-Path $Destination $name) -ErrorAction Stop
+        Write-Host "NAS log saved: $name"
+    }
+    catch {
+        Write-Warning "Could not copy the log to the NAS share. Local copy: $Path. $($_.Exception.Message)"
+    }
 }
 
 function Invoke-JindaManagedScript {
@@ -206,7 +230,8 @@ function Invoke-JindaManagedScript {
         [string[]]$ScriptArguments = @(),
         [switch]$RuntimeReady,
         [switch]$WindowsPowerShell,
-        [scriptblock]$Work
+        [scriptblock]$Work,
+        [string]$LogDestination
     )
     $ErrorActionPreference = 'Stop'
     # WhatIf causes no elevation, download, log creation or settings changes.
@@ -238,7 +263,10 @@ function Invoke-JindaManagedScript {
         return 1
     }
     finally {
-        if ($transcriptStarted) { $null = Stop-Transcript -ErrorAction SilentlyContinue }
+        if ($transcriptStarted) {
+            $null = Stop-Transcript -ErrorAction SilentlyContinue
+            if ($LogDestination) { Copy-JindaSetupLog -Path $logPath -Destination $LogDestination }
+        }
     }
 }
 function Get-JindaWireGuardManagementAddress {
@@ -872,8 +900,21 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
+    $startupLog = $null
+    $startupTranscript = $false
+    $exitCode = 1
     try {
-        if (-not $RuntimeReady) { Write-Host "Jinda init 1.3.0 | Last modified: 2026-12-16 11:13:44 +01:00" }
+        if ($LogShare -and $LogShare -notmatch '^\\[a-zA-Z0-9.-]+\[^\/:*?"<>|]+(?:\[^\/:*?"<>|]+)*$') {
+            throw 'LogShare must be an existing SMB UNC folder such as \\nas\share.'
+        }
+        if ($LogShare -and -not $RuntimeReady -and -not $WhatIfPreference) {
+            $startupFolder = Join-Path $env:LOCALAPPDATA 'JindaOperations\Logs'
+            New-Item -ItemType Directory -Path $startupFolder -Force -ErrorAction Stop | Out-Null
+            $startupLog = Join-Path $startupFolder ("init-startup-{0}-{1}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $PID)
+            Start-Transcript -LiteralPath $startupLog -ErrorAction Stop | Out-Null
+            $startupTranscript = $true
+        }
+        if (-not $RuntimeReady) { Write-Host "Jinda init 1.4.0 | Last modified: 2026-12-16 11:17:47 +01:00" }
         if (-not $RuntimeReady -and -not $WhatIfPreference -and
             (Read-JindaYesNo -Prompt 'Turn off the six Windows Recommendations & offers settings for the current user?' -Choice $DisableRecommendationsAndOffers)) {
             Disable-JindaRecommendationsAndOffers
@@ -910,7 +951,12 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($RegisterWinGet -ne 'Ask') { $scriptArguments += @('-RegisterWinGet', $RegisterWinGet) }
         if ($LanIPAddress) { $scriptArguments += @('-LanIPAddress', $LanIPAddress) }
         if ($SshPublicKey) { $scriptArguments += @('-SshPublicKey', $SshPublicKey) }
-        $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -WhatIf:$WhatIfPreference -Work {
+        if ($LogShare) { $scriptArguments += @('-LogShare', $LogShare) }
+        if ($startupTranscript) {
+            Stop-Transcript | Out-Null
+            $startupTranscript = $false
+        }
+        $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -WhatIf:$WhatIfPreference -LogDestination $LogShare -Work {
             $setup = @{
                 Keyboard = $Keyboard
                 RepairWinGet = $RepairWinGet
@@ -937,10 +983,16 @@ if ($MyInvocation.InvocationName -ne '.') {
             }
             Invoke-JindaInitialization @setup
         }
-        exit $exitCode
     }
     catch {
         Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
-        exit 1
+        if ($startupLog -and -not $startupTranscript) {
+            Add-Content -LiteralPath $startupLog -Value "ERROR: $($_.Exception.Message)" -ErrorAction SilentlyContinue
+        }
     }
+    finally {
+        if ($startupTranscript) { Stop-Transcript -ErrorAction SilentlyContinue | Out-Null }
+        if ($startupLog) { Copy-JindaSetupLog -Path $startupLog -Destination $LogShare }
+    }
+    exit $exitCode
 }

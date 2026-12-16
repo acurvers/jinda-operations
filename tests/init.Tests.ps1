@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de export van setup-logs - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Bied systeembrede PowerShell 7 aan voor WinRM - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Voeg zes privacykeuzes voor het huidige profiel toe - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Verwijder Discord in de oorspronkelijke gebruikerssessie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -581,8 +582,8 @@ Describe 'Initialization orchestrates the two existing scripts' {
 
 # Exercise the actual entry-point statements without terminating the test host.
 $initAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path -Parent $PSScriptRoot) 'init.ps1'), [ref]$null, [ref]$null)
-$entryTry = $initAst.EndBlock.Statements[-1].Clauses[0].Item2.Statements[0]
-$entryBody = ($entryTry.Body.Statements | Where-Object { $_ -isnot [Management.Automation.Language.ExitStatementAst] } | ForEach-Object { $_.Extent.Text }) -join "`n"
+$entryStatements = $initAst.EndBlock.Statements[-1].Clauses[0].Item2.Statements
+$entryBody = ($entryStatements | Where-Object { $_ -isnot [Management.Automation.Language.ExitStatementAst] } | ForEach-Object { $_.Extent.Text }) -join "`n"
 # An anonymous scriptblock has no PSCommandPath; supply the path a real file has.
 $script:initEntry = [scriptblock]::Create($entryBody.Replace('$PSCommandPath', "'C:\Test Folder\init.ps1'"))
 
@@ -595,6 +596,7 @@ Describe 'Initialization entry point forwards the repair switch' {
         Mock New-Item {}
         Mock Start-Transcript {}
         Mock Stop-Transcript {}
+        $LogShare = ''
         $DisableRecommendationsAndOffers = 'No'
         Mock Disable-JindaRecommendationsAndOffers {}
         $script:discordInstalledForEntryTest = $false
@@ -735,5 +737,25 @@ Describe 'Recommendations and offers registry settings' {
             $script:privacyValues.ContainsKey($name) | Should Be $true
             $script:privacyValues[$name] | Should Be $expected[$name]
         }
+    }
+}
+
+Describe 'NAS setup transcript copy' {
+    It 'includes the Windows computer name and addresses in a distinct filename' {
+        Mock Get-NetIPAddress { [pscustomobject]@{ IPAddress = '192.168.52.44'; AddressState = 'Preferred' } }
+        Mock Copy-Item {}
+        Copy-JindaSetupLog -Path 'C:\Temp\init.log' -Destination '\\example-nas\logs'
+        Assert-MockCalled Copy-Item -Times 1 -Exactly -Scope It -ParameterFilter {
+            $LiteralPath -eq 'C:\Temp\init.log' -and
+            $Destination -like "\\example-nas\logs\$env:COMPUTERNAME-192.168.52.44-*-init.log"
+        }
+    }
+
+    It 'reports an unavailable share without failing setup' {
+        Mock Get-NetIPAddress {}
+        Mock Copy-Item { throw 'Network unavailable' }
+        Mock Write-Warning {}
+        Copy-JindaSetupLog -Path 'C:\Temp\init.log' -Destination '\\example-nas\logs'
+        Assert-MockCalled Write-Warning -Times 1 -Exactly -Scope It -ParameterFilter { $Message -like '*Local copy: C:\Temp\init.log*' }
     }
 }
