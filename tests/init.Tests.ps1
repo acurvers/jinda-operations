@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Bied systeembrede PowerShell 7 aan voor WinRM - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Voeg zes privacykeuzes voor het huidige profiel toe - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Verwijder Discord in de oorspronkelijke gebruikerssessie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-15 - Test de doorgifte van de optionele PowerShell 7-installatie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -196,6 +197,7 @@ Describe 'Initialization orchestrates the two existing scripts' {
         }
         Mock New-Item {}
         Mock Repair-JindaWinGet { $script:initEvents.Add('repair') }
+        Mock Test-JindaSystemPowerShell7 { $true }
         Mock Test-JindaWinGetRegistrationNeeded { $false }
         Mock Register-JindaExistingWinGet { $script:initEvents.Add('register') }
         Mock Uninstall-JindaDiscord {}
@@ -554,6 +556,27 @@ Describe 'Initialization orchestrates the two existing scripts' {
         Assert-MockCalled Invoke-WebRequest -Times 0 -Exactly -Scope It
         $script:initLaunches.Count | Should Be 0
     }
+
+    It 'offers the MSI before configuring WinRM and skips only WinRM when declined' -TestCases @(
+        @{ Answer = $true }
+        @{ Answer = $false }
+    ) {
+        param($Answer)
+        $script:msiInstalled = $false
+        Mock Get-JindaSetupOptions {
+            [pscustomobject]@{ PowerShellRemoting = $true; RemoteDesktop = $true; LanIPAddress = '192.168.50.40' }
+        }
+        Mock Test-JindaInteractiveConsole { $true }
+        Mock Test-JindaSystemPowerShell7 { $script:msiInstalled }
+        Mock Read-JindaYesNo { $Answer }
+        Mock Install-JindaWinRMPowerShell7 { $script:msiInstalled = $true; 0 }
+        Invoke-JindaInitialization | Should Be 0
+        $script:initLaunches.Count | Should Be 1
+        ($script:initLaunches[0].Arguments -contains '-EnableRemoteDesktop') | Should Be $true
+        ($script:initLaunches[0].Arguments -contains '-EnableWinRM') | Should Be $Answer
+        $script:msiInstalled | Should Be $Answer
+    }
+
 }
 
 # Exercise the actual entry-point statements without terminating the test host.

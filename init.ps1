@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Bied systeembrede PowerShell 7 aan voor WinRM - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Voeg zes privacykeuzes voor het huidige profiel toe - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Verwijder Discord in de oorspronkelijke gebruikerssessie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-15 - Maak de installatie van PowerShell 7 een aparte keuze - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -48,7 +49,7 @@ Ask (default), Yes or No. Installs ClamAV for manual scans. The question default
 .PARAMETER RemoteDesktop
 Ask (default), Yes or No. Enables Remote Desktop for the selected LAN and WireGuard client.
 .PARAMETER PowerShellRemoting
-Ask (default), Yes or No. Enables Windows PowerShell remoting (WinRM).
+Ask (default), Yes or No. Enables Windows PowerShell remoting (WinRM). Offers the system-wide PowerShell 7 MSI if needed.
 .PARAMETER OpenSSH
 Ask (default), Yes or No. Installs the OpenSSH client/server and enables SSH on the selected IPv4 LAN.
 The question defaults to No and is independent of the apps choice.
@@ -644,6 +645,28 @@ function Get-JindaSetupOptions {
     }
 }
 
+function Test-JindaSystemPowerShell7 {
+    $programFiles = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+    $installRoot = (Join-Path $programFiles 'PowerShell') + '\'
+    return [bool](Get-JindaPowerShellCandidates | Where-Object {
+        $_.Version.Major -eq 7 -and $_.Path.StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase)
+    } | Select-Object -First 1)
+}
+
+function Install-JindaWinRMPowerShell7 {
+    $winget = Get-Command -Name 'winget.exe' -CommandType Application -ErrorAction Stop
+    $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $nativeArchitecture = if ($architecture -eq 'ARM64') { 'arm64' } else { 'x64' }
+    $PSNativeCommandUseErrorActionPreference = $false
+    & $winget.Source install --id Microsoft.PowerShell --exact --source winget --installer-type wix --scope machine --architecture $nativeArchitecture --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Host
+    $code = $LASTEXITCODE
+    if ($code -notin @(0, 3010)) {
+        throw ('WinGet PowerShell 7 MSI installation failed (0x{0:X8}).' -f ($code -band 0xFFFFFFFFL))
+    }
+    if ($code -ne 0) { return 3010 }
+    return 0
+}
+
 function Invoke-JindaInitialization {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -698,14 +721,28 @@ function Invoke-JindaInitialization {
         LanIPAddress = $LanIPAddress
     }
     $options = Get-JindaSetupOptions @choices
+    $installWinRMPowerShell7 = $false
+    if ($options.PowerShellRemoting -and -not (Test-JindaSystemPowerShell7)) {
+        if (Test-JindaInteractiveConsole) {
+            $installWinRMPowerShell7 = Read-JindaYesNo -Prompt 'Install the system-wide 64-bit PowerShell 7 MSI required for WinRM?'
+        }
+        if (-not $installWinRMPowerShell7) {
+            Write-Warning 'WinRM skipped because system-wide PowerShell 7 is unavailable and its installation was not selected.'
+            $options.PowerShellRemoting = $false
+        }
+    }
     $registerExistingWinGet = $false
-    $wingetAppsRequested = $options.InstallEssentialApps -or $options.InstallOptionalApps -or $options.InstallPowerShell7 -or $options.InstallClamAV
+    $wingetAppsRequested = $installWinRMPowerShell7 -or $options.InstallEssentialApps -or $options.InstallOptionalApps -or $options.InstallPowerShell7 -or $options.InstallClamAV
     if ($wingetAppsRequested -and (Test-JindaWinGetRegistrationNeeded)) {
         if ($RegisterWinGet -ne 'Ask' -or (Test-JindaInteractiveConsole)) {
             $registerExistingWinGet = Read-JindaYesNo -Prompt 'Register WinGet for this Windows account?' -Choice $RegisterWinGet -Default $true
         }
         if (-not $registerExistingWinGet) {
             Write-Warning 'WinGet registration was not selected. Skipping WinGet apps and continuing setup.'
+            if ($installWinRMPowerShell7) {
+                $installWinRMPowerShell7 = $false
+                $options.PowerShellRemoting = $false
+            }
             $options.InstallEssentialApps = $false
             $options.InstallOptionalApps = $false
             $options.InstallPowerShell7 = $false
@@ -714,8 +751,8 @@ function Invoke-JindaInitialization {
         }
     }
     $installAppsSelected = $options.InstallEssentialApps -or $options.InstallOptionalApps
-    $wingetAppsSelected = $installAppsSelected -or $options.InstallPowerShell7 -or $options.InstallClamAV
-    $installSoftwareSelected = $wingetAppsSelected -or $options.InstallYodeck -or $options.InstallXibo -or $options.OpenSSH
+    $wingetAppsSelected = $installWinRMPowerShell7 -or $installAppsSelected -or $options.InstallPowerShell7 -or $options.InstallClamAV
+    $installSoftwareSelected = $installAppsSelected -or $options.InstallPowerShell7 -or $options.InstallClamAV -or $options.InstallYodeck -or $options.InstallXibo -or $options.OpenSSH
 
     $selectedActions = [ordered]@{
         'Install essential apps' = $options.InstallEssentialApps
@@ -726,6 +763,7 @@ function Invoke-JindaInitialization {
         'Install Xibo Player' = $options.InstallXibo
         'Install ClamAV for on-demand scans' = $options.InstallClamAV
         'Enable Remote Desktop (RDP)' = $options.RemoteDesktop
+        'Install system-wide PowerShell 7 for WinRM' = $installWinRMPowerShell7
         'Enable PowerShell remoting (WinRM)' = $options.PowerShellRemoting
         'Install OpenSSH' = $options.OpenSSH
         'Uninstall unwanted apps' = $options.RemoveBundledApps
@@ -765,10 +803,26 @@ function Invoke-JindaInitialization {
 
     if ($options.RemoveDiscord) { Uninstall-JindaDiscord }
 
+    if ($registerExistingWinGet) { Register-JindaExistingWinGet }
+    if ($RepairWinGet -and $wingetAppsSelected) { Repair-JindaWinGet }
+
+    $winrmPowerShellCode = 0
+    if ($installWinRMPowerShell7) {
+        try {
+            $winrmPowerShellCode = Install-JindaWinRMPowerShell7
+            if ($winrmPowerShellCode -eq 3010 -or -not (Test-JindaSystemPowerShell7)) {
+                Write-Warning 'WinRM skipped. Once the system-wide PowerShell 7 MSI is ready, run setup again to enable WinRM.'
+                $options.PowerShellRemoting = $false
+            }
+        }
+        catch {
+            Write-Warning "WinRM skipped because PowerShell 7 installation failed: $($_.Exception.Message)"
+            $options.PowerShellRemoting = $false
+        }
+    }
+
     $installCode = 0
     if ($installSoftwareSelected) {
-        if ($registerExistingWinGet) { Register-JindaExistingWinGet }
-        if ($RepairWinGet -and $wingetAppsSelected) { Repair-JindaWinGet }
         $installArguments = @()
         if ($options.OpenSSH) {
             if (-not $SshPublicKey) {
@@ -788,7 +842,7 @@ function Invoke-JindaInitialization {
         $installCode = Invoke-JindaChildProcess -Executable (Get-JindaPowerShell) -ScriptPath $install -ScriptArguments $installArguments -NonInteractive
         if ($installCode -notin @(0, 3010)) { throw "Software installation failed (exit code $installCode). Configuration has not started." }
     }
-    else { Write-Host 'Software installation and any WinGet repair have been skipped as requested.' }
+    elseif (-not $wingetAppsSelected) { Write-Host 'Software installation and any WinGet repair have been skipped as requested.' }
 
     # PowerShell may have just been installed or upgraded; select it again.
     Write-Host 'Step 2/2: configuring Windows.'
@@ -808,7 +862,7 @@ function Invoke-JindaInitialization {
     Write-Host ''
     Write-JindaWindowsVersion -IncludeSupport
 
-    if ($installCode -eq 3010 -or $configCode -eq 3010) {
+    if ($winrmPowerShellCode -eq 3010 -or $installCode -eq 3010 -or $configCode -eq 3010) {
         Write-Host 'Jinda setup completed. Restart Windows to apply the changes.'
         return 3010
     }
@@ -819,7 +873,7 @@ function Invoke-JindaInitialization {
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
     try {
-        if (-not $RuntimeReady) { Write-Host "Jinda init 1.2.0 | Last modified: 2026-12-16 11:06:53 +01:00" }
+        if (-not $RuntimeReady) { Write-Host "Jinda init 1.3.0 | Last modified: 2026-12-16 11:13:44 +01:00" }
         if (-not $RuntimeReady -and -not $WhatIfPreference -and
             (Read-JindaYesNo -Prompt 'Turn off the six Windows Recommendations & offers settings for the current user?' -Choice $DisableRecommendationsAndOffers)) {
             Disable-JindaRecommendationsAndOffers
