@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de HTTPS-logroute en het aparte Win11Debloat-proces - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de beveiligde HTTPS-logupload - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de export van setup-logs - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Bied systeembrede PowerShell 7 aan voor WinRM - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -200,6 +201,8 @@ Describe 'Initialization orchestrates the two existing scripts' {
         Mock New-Item {}
         Mock Repair-JindaWinGet { $script:initEvents.Add('repair') }
         Mock Test-JindaSystemPowerShell7 { $true }
+        Mock Test-JindaDesktopSession { $false }
+        Mock Start-JindaWin11Debloat { $script:initEvents.Add('debloat') }
         Mock Test-JindaWinGetRegistrationNeeded { $false }
         Mock Register-JindaExistingWinGet { $script:initEvents.Add('register') }
         Mock Uninstall-JindaDiscord {}
@@ -224,6 +227,7 @@ Describe 'Initialization orchestrates the two existing scripts' {
         Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -eq 'Jinda setup completed.' }
         Assert-MockCalled Write-Host -Times 0 -Exactly -Scope It -ParameterFilter { $Object -like '*Restart Windows*' }
         Assert-MockCalled Uninstall-JindaDiscord -Times 0 -Exactly -Scope It
+        Assert-MockCalled Start-JindaWin11Debloat -Times 0 -Exactly -Scope It
         Assert-MockCalled Write-JindaWindowsVersion -Times 1 -Exactly -Scope It -ParameterFilter { -not $IncludeSupport }
         Assert-MockCalled Write-JindaWindowsVersion -Times 1 -Exactly -Scope It -ParameterFilter { $IncludeSupport }
         Assert-MockCalled Write-JindaWindowsUpdateStatus -Times 1 -Exactly -Scope It -ParameterFilter { -not $CheckForUpdates }
@@ -412,6 +416,36 @@ Describe 'Initialization orchestrates the two existing scripts' {
         $script:initLaunches.Count | Should Be 1
     }
 
+    It 'honors the desktop choice and opens Win11Debloat between app installation and Windows configuration' -TestCases @(
+        @{ Answer = $true }
+        @{ Answer = $false }
+    ) {
+        param($Answer)
+        Mock Test-JindaDesktopSession { $true }
+        Mock Read-JindaYesNo { $Answer } -ParameterFilter { $Prompt -like '*Win11Debloat*' }
+        Invoke-JindaInitialization | Should Be 0
+        Assert-MockCalled Read-JindaYesNo -Times 1 -Exactly -Scope It -ParameterFilter { $Prompt -like '*Win11Debloat*' -and -not $Default }
+        $stages = @($script:initEvents | Where-Object { $_ -like 'run:*' -or $_ -eq 'debloat' })
+        $stages[0] | Should Match 'install-software\.ps1$'
+        if ($Answer) {
+            $stages.Count | Should Be 3
+            $stages[1] | Should Be 'debloat'
+        } else {
+            $stages.Count | Should Be 2
+        }
+        $stages[-1] | Should Match 'set-windows-english\.ps1$'
+    }
+
+    It 'opens Win11Debloat after configuration when Jinda is removing bundled apps' {
+        Mock Test-JindaDesktopSession { $true }
+        Mock Read-JindaYesNo { $true } -ParameterFilter { $Prompt -like '*Win11Debloat*' }
+        Mock Get-JindaSetupOptions { [pscustomobject]@{ RemoveBundledApps = $true } }
+        Invoke-JindaInitialization | Should Be 0
+        $stages = @($script:initEvents | Where-Object { $_ -like 'run:*' -or $_ -eq 'debloat' })
+        $stages[0] | Should Match 'set-windows-english\.ps1$'
+        $stages[1] | Should Be 'debloat'
+    }
+
     It 'logs the Chrome download choice and passes it to configuration even without app installation' {
         Mock Get-JindaSetupOptions { [pscustomobject]@{ LockChromeDownloads = $true } }
         Invoke-JindaInitialization -LockChromeDownloads Yes | Should Be 0
@@ -597,8 +631,7 @@ Describe 'Initialization entry point forwards the repair switch' {
         Mock New-Item {}
         Mock Start-Transcript {}
         Mock Stop-Transcript {}
-        Mock Copy-JindaSetupLog {}
-        $LogShare = ''
+        Mock Publish-JindaSetupLog {}
         $DisableRecommendationsAndOffers = 'No'
         Mock Disable-JindaRecommendationsAndOffers {}
         $script:discordInstalledForEntryTest = $false
@@ -742,23 +775,36 @@ Describe 'Recommendations and offers registry settings' {
     }
 }
 
-Describe 'NAS setup transcript copy' {
+Describe 'DS218 transcript publication' {
     It 'includes the Windows computer name and addresses in a distinct filename' {
         Mock Get-NetIPAddress { [pscustomobject]@{ IPAddress = '192.168.52.44'; AddressState = 'Preferred' } }
-        Mock Copy-Item {}
-        Copy-JindaSetupLog -Path 'C:\Temp\init.log' -Destination '\\example-nas\logs'
-        Assert-MockCalled Copy-Item -Times 1 -Exactly -Scope It -ParameterFilter {
-            $LiteralPath -eq 'C:\Temp\init.log' -and
-            $Destination -like "\\example-nas\logs\$env:COMPUTERNAME-192.168.52.44-*-init.log"
+        Mock Send-JindaSetupLog {}
+        Publish-JindaSetupLog -Path 'C:\Temp\init.log'
+        Assert-MockCalled Send-JindaSetupLog -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Path -eq 'C:\Temp\init.log' -and $Name -like "$env:COMPUTERNAME-192.168.52.44-*-init.log"
         }
     }
 
-    It 'reports an unavailable share without failing setup' {
+    It 'reports a failed HTTPS upload without failing setup and points to the local file' {
         Mock Get-NetIPAddress {}
-        Mock Copy-Item { throw 'Network unavailable' }
+        Mock Send-JindaSetupLog { throw 'Network unavailable' }
         Mock Write-Warning {}
-        Copy-JindaSetupLog -Path 'C:\Temp\init.log' -Destination '\\example-nas\logs'
+        Publish-JindaSetupLog -Path 'C:\Temp\init.log'
         Assert-MockCalled Write-Warning -Times 1 -Exactly -Scope It -ParameterFilter { $Message -like '*Local copy: C:\Temp\init.log*' }
+    }
+}
+
+Describe 'Win11Debloat launcher' {
+    It 'starts Windows PowerShell in a separate window without waiting' {
+        Mock Get-JindaWindowsPowerShell { 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' }
+        Mock Start-Process {}
+        Mock Write-Host {}
+        Start-JindaWin11Debloat
+        Assert-MockCalled Start-Process -Times 1 -Exactly -Scope It -ParameterFilter {
+            $FilePath -like '*\WindowsPowerShell\v1.0\powershell.exe' -and $WindowStyle -eq 'Normal' -and
+            -not $Wait -and -not $NoNewWindow -and $ArgumentList -contains '-EncodedCommand' -and
+            $ArgumentList -notcontains '-NonInteractive'
+        }
     }
 }
 

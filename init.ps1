@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Gebruik HTTPS voor alle loguploads en bied Win11Debloat aan in een apart venster - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Verstuur setup-logs via HTTPS naar Web Station - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Gebruik de DS218-share JindaLogs als standaard - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Exporteer setup-transcripts optioneel naar een NAS-share - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -22,11 +23,11 @@ Start Jinda setup: choose options first, optionally install software, then confi
 Requests administrator privileges when needed and collects all choices up front.
 Uses the two scripts from the same GitHub ZIP package and selects PowerShell again
 after the optional software installation.
+Setup uploads logs over HTTPS to the DS218 and keeps a local copy. The uploader
+uses the Windows-protected credential at %LOCALAPPDATA%\JindaOperations\JindaLogs.credential.xml.
+Interactive setup can open Win11Debloat in a separate window without waiting for it.
 .PARAMETER Keyboard
 USInternational (default) or US.
-.PARAMETER LogShare
-Optional legacy SMB destination. By default setup uses the DS218 HTTPS uploader.
-The HTTPS upload uses a Windows-protected credential at %LOCALAPPDATA%\JindaOperations\JindaLogs.credential.xml.
 .PARAMETER RepairWinGet
 Repairs WinGet using Microsoft.WinGet.Client and checks its source before installing
 software. Only runs when this switch is specified and app installation is enabled.
@@ -82,7 +83,6 @@ param(
     [ValidateSet('US', 'USInternational')]
     [string]$Keyboard = 'USInternational',
     [switch]$RepairWinGet,
-    [string]$LogShare = $env:JINDA_LOG_SHARE,
     [ValidateSet('Ask', 'Yes', 'No')][string]$RegisterWinGet = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallApps = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$RemoteDesktop = 'Ask',
@@ -232,8 +232,8 @@ function Send-JindaSetupLog {
     }
 }
 
-function Copy-JindaSetupLog {
-    param([string]$Path, [string]$Destination)
+function Publish-JindaSetupLog {
+    param([string]$Path)
 
     try {
         $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
@@ -242,8 +242,7 @@ function Copy-JindaSetupLog {
         $addressLabel = if ($addresses) { ($addresses | Select-Object -First 4) -join '_' } else { 'no-ipv4' }
         $computer = $env:COMPUTERNAME -replace '[^a-zA-Z0-9._-]', '_'
         $name = '{0}-{1}-{2}-{3}' -f $computer, $addressLabel, ([guid]::NewGuid().ToString('N')), (Split-Path -Leaf $Path)
-        if ($Destination -eq 'DS218-HTTPS') { Send-JindaSetupLog -Path $Path -Name $name }
-        else { Copy-Item -LiteralPath $Path -Destination (Join-Path $Destination $name) -ErrorAction Stop }
+        Send-JindaSetupLog -Path $Path -Name $name
         Write-Host "NAS log saved: $name"
     }
     catch {
@@ -258,8 +257,7 @@ function Invoke-JindaManagedScript {
         [string[]]$ScriptArguments = @(),
         [switch]$RuntimeReady,
         [switch]$WindowsPowerShell,
-        [scriptblock]$Work,
-        [string]$LogDestination
+        [scriptblock]$Work
     )
     $ErrorActionPreference = 'Stop'
     # WhatIf causes no elevation, download, log creation or settings changes.
@@ -293,7 +291,7 @@ function Invoke-JindaManagedScript {
     finally {
         if ($transcriptStarted) {
             $null = Stop-Transcript -ErrorAction SilentlyContinue
-            if ($LogDestination) { Copy-JindaSetupLog -Path $logPath -Destination $LogDestination }
+            Publish-JindaSetupLog -Path $logPath
         }
     }
 }
@@ -392,6 +390,56 @@ function Test-JindaDesktopSession {
         if ($owner.ReturnValue -eq 0 -and $owner.Sid -eq $sid) { return $true }
     }
     return $false
+}
+
+function Start-JindaWin11Debloat {
+    # Download and verify in the child so the main setup can continue immediately.
+    $launcher = {
+        $ErrorActionPreference = 'Stop'
+        $Host.UI.RawUI.WindowTitle = 'Win11Debloat'
+        $release = '2026.12.09'
+        $sha256 = '6BF14F2DBB1A243CED370064F99A7F5505A5B31F05C7E9903611E475D0E2ED45'
+        $uri = "https://github.com/Raphire/Win11Debloat/releases/download/$release/Win11Debloat.zip"
+        $folder = Join-Path ([IO.Path]::GetTempPath()) ('Jinda-Win11Debloat-' + [guid]::NewGuid().ToString('N'))
+        $archive = "$folder.zip"
+        try {
+            Write-Host "Downloading Win11Debloat $release..."
+            $curl = Join-Path $env:WINDIR 'System32\curl.exe'
+            $downloadArguments = @(
+                '--disable', '--proto', '=https', '--proto-redir', '=https', '--location', '--fail', '--silent',
+                '--show-error', '--max-time', '120', '--output', $archive, '--write-out', '%{url_effective}', $uri
+            )
+            $downloadUrl = & $curl @downloadArguments
+            if ($LASTEXITCODE -ne 0) { throw "Download failed with curl exit code $LASTEXITCODE." }
+            if (([uri]$downloadUrl).Host -notin @('github.com', 'release-assets.githubusercontent.com')) {
+                throw 'Unexpected Win11Debloat download host.'
+            }
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $sha256) {
+                throw 'The Win11Debloat ZIP does not match the published SHA-256.'
+            }
+            Expand-Archive -LiteralPath $archive -DestinationPath $folder
+            $scriptPath = Join-Path $folder "Win11Debloat-$release\Win11Debloat.ps1"
+            Set-Location -LiteralPath (Split-Path -Parent $scriptPath)
+            & $scriptPath -SkipExplorerRestart
+        }
+        catch {
+            Write-Host "Win11Debloat error: $($_.Exception.Message)" -ForegroundColor Red
+        }
+        finally {
+            if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive -ErrorAction SilentlyContinue }
+        }
+    }
+
+    $command = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($launcher.ToString()))
+    try {
+        Start-Process -FilePath (Get-JindaWindowsPowerShell) -WindowStyle Normal -ArgumentList @(
+            '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-NoExit', '-EncodedCommand', $command
+        ) -ErrorAction Stop
+        Write-Host 'Win11Debloat opened separately. Review and apply your selections in that window.'
+    }
+    catch {
+        Write-Warning "Could not open Win11Debloat: $($_.Exception.Message)"
+    }
 }
 
 function Get-JindaWindowsHelloAvailability {
@@ -777,6 +825,8 @@ function Invoke-JindaInitialization {
         LanIPAddress = $LanIPAddress
     }
     $options = Get-JindaSetupOptions @choices
+    $openWin11Debloat = (Test-JindaDesktopSession) -and
+        (Read-JindaYesNo -Prompt 'Open the interactive Win11Debloat tool in a separate window?')
     $installWinRMPowerShell7 = $false
     if ($options.PowerShellRemoting -and -not (Test-JindaSystemPowerShell7)) {
         if (Test-JindaInteractiveConsole) {
@@ -824,6 +874,7 @@ function Invoke-JindaInitialization {
         'Install OpenSSH' = $options.OpenSSH
         'Uninstall unwanted apps' = $options.RemoveBundledApps
         'Uninstall Discord' = $options.RemoveDiscord
+        'Open Win11Debloat' = $openWin11Debloat
         'Restrict Chrome downloads to the Downloads folder' = $options.LockChromeDownloads
         'Check for Windows updates' = $options.CheckWindowsUpdates
         'Register WinGet for this Windows account' = $registerExistingWinGet
@@ -900,6 +951,9 @@ function Invoke-JindaInitialization {
     }
     elseif (-not $wingetAppsSelected) { Write-Host 'Software installation and any WinGet repair have been skipped as requested.' }
 
+    # Let software installation and the optional bundled-app removal finish before Win11Debloat can modify apps.
+    if ($openWin11Debloat -and -not $options.RemoveBundledApps) { Start-JindaWin11Debloat }
+
     # PowerShell may have just been installed or upgraded; select it again.
     Write-Host 'Step 2/2: configuring Windows.'
     $configArguments = @('-Keyboard', $Keyboard)
@@ -912,6 +966,7 @@ function Invoke-JindaInitialization {
     }
     $configCode = Invoke-JindaChildProcess -Executable (Get-JindaPowerShell) -ScriptPath $config -ScriptArguments $configArguments -NonInteractive
     if ($configCode -notin @(0, 3010)) { throw "Windows configuration failed (exit code $configCode)." }
+    if ($openWin11Debloat -and $options.RemoveBundledApps) { Start-JindaWin11Debloat }
 
     Write-Host ''
     Write-JindaWindowsUpdateStatus -CheckForUpdates:$options.CheckWindowsUpdates
@@ -928,14 +983,10 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $logDestination = if ($LogShare) { $LogShare } else { 'DS218-HTTPS' }
     $startupLog = $null
     $startupTranscript = $false
     $exitCode = 1
     try {
-        if ($LogShare -and $LogShare -notmatch '^\\[a-zA-Z0-9.-]+\[^\/:*?"<>|]+(?:\[^\/:*?"<>|]+)*$') {
-            throw 'LogShare must be an existing SMB UNC folder such as \\nas\share.'
-        }
         if (-not $RuntimeReady -and -not $WhatIfPreference) {
             try {
                 $startupFolder = Join-Path $env:LOCALAPPDATA 'JindaOperations\Logs'
@@ -948,7 +999,7 @@ if ($MyInvocation.InvocationName -ne '.') {
                 Write-Warning "Could not start the pre-UAC log: $($_.Exception.Message)"
             }
         }
-        if (-not $RuntimeReady) { Write-Host "Jinda init 1.5.0 | Last modified: 2026-12-16 11:27:35 +01:00" }
+        if (-not $RuntimeReady) { Write-Host "Jinda init 1.6.0 | Last modified: 2026-12-16 11:49:11 +01:00" }
         if (-not $RuntimeReady -and -not $WhatIfPreference -and
             (Read-JindaYesNo -Prompt 'Turn off the six Windows Recommendations & offers settings for the current user?' -Choice $DisableRecommendationsAndOffers)) {
             Disable-JindaRecommendationsAndOffers
@@ -985,12 +1036,11 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($RegisterWinGet -ne 'Ask') { $scriptArguments += @('-RegisterWinGet', $RegisterWinGet) }
         if ($LanIPAddress) { $scriptArguments += @('-LanIPAddress', $LanIPAddress) }
         if ($SshPublicKey) { $scriptArguments += @('-SshPublicKey', $SshPublicKey) }
-        if ($LogShare) { $scriptArguments += @('-LogShare', $LogShare) }
         if ($startupTranscript) {
             Stop-Transcript | Out-Null
             $startupTranscript = $false
         }
-        $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -WhatIf:$WhatIfPreference -LogDestination $logDestination -Work {
+        $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -WhatIf:$WhatIfPreference -Work {
             $setup = @{
                 Keyboard = $Keyboard
                 RepairWinGet = $RepairWinGet
@@ -1026,7 +1076,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
     finally {
         if ($startupTranscript) { Stop-Transcript -ErrorAction SilentlyContinue | Out-Null }
-        if ($startupLog) { Copy-JindaSetupLog -Path $startupLog -Destination $logDestination }
+        if ($startupLog) { Publish-JindaSetupLog -Path $startupLog }
     }
     exit $exitCode
 }
