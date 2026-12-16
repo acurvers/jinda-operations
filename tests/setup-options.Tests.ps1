@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de WinRM-afhankelijkheid op de LTS-MSI zonder WinGet - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Controleer dat DS218-voorbereiding losstaat van de setupkeuzes - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Controleer dat de setupkeuzes geen uploadwachtwoord vragen - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de O-keuzes, gewiste selecties en de projectiesubkeuzes - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -251,14 +252,14 @@ Describe 'Dependencies for an exclusive setup step' {
         $script:plan = [pscustomobject]@{ OnlyStep = 'PowerShellRemoting'; PowerShellRemoting = $true; InstallEssentialApps = $false }
     }
 
-    It 'offers only the missing system-wide MSI and WinGet registration for WinRM' {
+    It 'offers the missing system-wide LTS MSI without requiring WinGet for WinRM' {
         Mock Read-Host { 'y' }
         Resolve-JindaSetupDependencies -Options $script:plan -AllowOnly
         $script:plan.InstallWinRMPowerShell7 | Should Be $true
-        $script:plan.RegisterWinGet | Should Be $true
+        $script:plan.RegisterWinGet | Should Be $false
         $script:plan.InstallEssentialApps | Should Be $false
-        Assert-MockCalled Read-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Prompt -eq 'Install the system-wide 64-bit PowerShell 7 MSI required for WinRM? [y/N]' }
-        Assert-MockCalled Read-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Prompt -eq 'Register WinGet for this Windows account? [Y/n]' }
+        Assert-MockCalled Read-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Prompt -eq 'Install the system-wide PowerShell 7.6 LTS MSI required for WinRM? [y/N]' }
+        Assert-MockCalled Test-JindaWinGetRegistrationNeeded -Times 0 -Exactly -Scope It
     }
 
     It 'skips WinRM and avoids asking about WinGet after its MSI is declined' {

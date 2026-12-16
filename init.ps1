@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Selecteer voor WinRM het geregistreerde MSI-pakket van PowerShell 7.6 LTS en deel de voortgangsweergave - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Publiceer een voortgangsbalk voor de installatie van OpenSSH via DISM - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Bereid DS218-logupload voor voordat de setupvragen beginnen - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Publiceer OpenSSH-herstel via ingebouwde DISM bij een registratiefout - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -70,7 +71,7 @@ Ask (default), Yes or No. Installs ClamAV for manual scans. The question default
 .PARAMETER RemoteDesktop
 Ask (default), Yes or No. Enables Remote Desktop for the selected LAN and WireGuard client.
 .PARAMETER PowerShellRemoting
-Ask (default), Yes or No. Enables Windows PowerShell remoting (WinRM). Offers the system-wide PowerShell 7 MSI if needed.
+Ask (default), Yes or No. Enables Windows PowerShell remoting (WinRM). Offers the system-wide PowerShell 7.6 LTS MSI if needed.
 .PARAMETER OpenSSH
 Ask (default), Yes or No. Installs the OpenSSH client/server and enables SSH on the selected IPv4 LAN.
 The question defaults to No and is independent of the apps choice.
@@ -140,21 +141,50 @@ function Get-JindaWindowsPowerShell {
     return Join-Path $env:WINDIR "$systemDirectory\WindowsPowerShell\v1.0\powershell.exe"
 }
 
-function Get-JindaPowerShellCandidates {
-    $paths = @()
-    $paths += Join-Path $PSHOME 'pwsh.exe'
-    foreach ($root in @($env:ProgramW6432, $env:ProgramFiles) | Select-Object -Unique) {
-        if ($root) {
-            $folder = Join-Path $root 'PowerShell'
-            foreach ($directory in (Get-ChildItem -LiteralPath $folder -Directory -ErrorAction SilentlyContinue)) {
-                $paths += Join-Path $directory.FullName 'pwsh.exe'
+function Get-JindaPowerShellMsiPaths {
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+    try {
+        $versions = $machine.OpenSubKey('SOFTWARE\Microsoft\PowerShellCore\InstalledVersions')
+        if (-not $versions) { return }
+        try {
+            foreach ($name in $versions.GetSubKeyNames()) {
+                $entry = $versions.OpenSubKey($name)
+                if (-not $entry) { continue }
+                try {
+                    $location = [string]$entry.GetValue('InstallLocation', '')
+                    $productCode = [string]$entry.GetValue('ProductCode', '')
+                    if ($location -match '^[A-Za-z]:\\' -and $location -notmatch '[\\/]WindowsApps[\\/]' -and
+                        $productCode -match '^\{[a-fA-F0-9-]{36}\}$') {
+                        Join-Path $location 'pwsh.exe'
+                    }
+                }
+                finally { $entry.Dispose() }
             }
         }
+        finally { $versions.Dispose() }
     }
-    $paths += @(Get-Command pwsh.exe -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
-    if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
-        $paths += @(Get-AppxPackage -Name Microsoft.PowerShell -ErrorAction SilentlyContinue |
-            Where-Object InstallLocation | ForEach-Object { Join-Path $_.InstallLocation 'pwsh.exe' })
+    finally { $machine.Dispose() }
+}
+
+function Get-JindaPowerShellCandidates {
+    param([string[]]$CandidatePaths)
+
+    $paths = $CandidatePaths
+    if (-not $PSBoundParameters.ContainsKey('CandidatePaths')) {
+        $paths = @(Join-Path $PSHOME 'pwsh.exe')
+        foreach ($root in @($env:ProgramW6432, $env:ProgramFiles) | Select-Object -Unique) {
+            if ($root) {
+                $folder = Join-Path $root 'PowerShell'
+                foreach ($directory in (Get-ChildItem -LiteralPath $folder -Directory -ErrorAction SilentlyContinue)) {
+                    $paths += Join-Path $directory.FullName 'pwsh.exe'
+                }
+            }
+        }
+        $paths += @(Get-Command pwsh.exe -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+        if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
+            $paths += @(Get-AppxPackage -Name Microsoft.PowerShell -ErrorAction SilentlyContinue |
+                Where-Object InstallLocation | ForEach-Object { Join-Path $_.InstallLocation 'pwsh.exe' })
+        }
     }
     $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $nativeMachine = if ($architecture -eq 'ARM64') { 0xAA64 } else { 0x8664 }
@@ -181,6 +211,19 @@ function Get-JindaPowerShellCandidates {
     }
 }
 
+function Get-JindaWinRMPowerShellMinimumVersion {
+    return [version]'7.6.11'
+}
+
+function Get-JindaWinRMPowerShellRuntime {
+    $paths = @(Get-JindaPowerShellMsiPaths)
+    if (-not $paths.Count) { return }
+    $minimum = Get-JindaWinRMPowerShellMinimumVersion
+    Get-JindaPowerShellCandidates -CandidatePaths $paths | Where-Object {
+        $_.Path -in $paths -and $_.Version.Major -eq 7 -and $_.Version.Minor -eq 6 -and $_.Version -ge $minimum
+    } | Sort-Object Version -Descending | Select-Object -First 1
+}
+
 function Get-JindaPowerShell {
     param([switch]$WindowsPowerShell)
     if (-not $WindowsPowerShell) {
@@ -192,6 +235,22 @@ function Get-JindaPowerShell {
 
 function Get-JindaCurrentPowerShell {
     return (Get-Process -Id $PID).Path
+}
+
+function Write-JindaProgress {
+    param([string]$Activity, [Diagnostics.Stopwatch]$Timer, [int]$Percent = -1)
+
+    $barWidth = 20
+    if ($Percent -lt 0) {
+        $position = [int][Math]::Floor($Timer.Elapsed.TotalSeconds / 5) % $barWidth
+        $bar = ('-' * $position) + '>' + ('-' * ($barWidth - $position - 1))
+        $status = 'working'
+    } else {
+        $filled = [int][Math]::Floor($Percent * $barWidth / 100)
+        $bar = ('=' * $filled) + ('-' * ($barWidth - $filled))
+        $status = "$Percent%"
+    }
+    Write-Host "[PROGRESS] $Activity [$bar] $status | $($Timer.Elapsed.ToString('hh\:mm\:ss')) elapsed"
 }
 
 function Invoke-JindaStep {
@@ -563,6 +622,95 @@ function Test-JindaDesktopSession {
     return $false
 }
 
+function Save-JindaMsiWithProgress {
+    param([uri]$Uri, [string]$Path, [string]$Activity, [string[]]$RedirectHosts = @())
+
+    Add-Type -AssemblyName System.Net.Http
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    $client = [Net.Http.HttpClient]::new($handler)
+    $deadline = [Threading.CancellationTokenSource]::new([TimeSpan]::FromMinutes(5))
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $nextReport = 5
+    Write-JindaProgress $Activity $timer
+    try {
+        $allowedHosts = @($Uri.Host) + $RedirectHosts
+        $current = $Uri
+        for ($hop = 0; $hop -le 3; $hop++) {
+            if ($current.Scheme -ne 'https' -or $current.Port -ne 443 -or $current.UserInfo -or $current.Host -notin $allowedHosts) {
+                throw "Unexpected download destination: $($current.Host)."
+            }
+            $request = $client.GetAsync($current, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $deadline.Token)
+            while (-not $request.Wait(250)) {
+                if ($timer.Elapsed.TotalSeconds -ge $nextReport) {
+                    Write-JindaProgress $Activity $timer
+                    $nextReport = $timer.Elapsed.TotalSeconds + 5
+                }
+            }
+            $response = $request.GetAwaiter().GetResult()
+            try {
+                if ([int]$response.StatusCode -in @(301, 302, 303, 307, 308) -and $response.Headers.Location) {
+                    if ($RedirectHosts.Count -eq 0) { throw 'Unexpected installer download redirect.' }
+                    $current = [uri]::new($current, $response.Headers.Location)
+                    continue
+                }
+                $null = $response.EnsureSuccessStatusCode()
+                $length = $response.Content.Headers.ContentLength
+                $inputStream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+                $buffer = [byte[]]::new(65536)
+                $written = 0L
+                $percent = -1
+                $outputStream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+                try {
+                    do {
+                        $read = $inputStream.ReadAsync($buffer, 0, $buffer.Length, $deadline.Token)
+                        while (-not $read.Wait(250)) {
+                            if ($timer.Elapsed.TotalSeconds -ge $nextReport) {
+                                Write-JindaProgress $Activity $timer $percent
+                                $nextReport = $timer.Elapsed.TotalSeconds + 5
+                            }
+                        }
+                        $count = $read.GetAwaiter().GetResult()
+                        if ($count) {
+                            $outputStream.Write($buffer, 0, $count)
+                            $written += $count
+                        }
+                        if ($length -gt 0) { $percent = [Math]::Min(99, [Math]::Floor(100.0 * $written / $length)) }
+                        if ($timer.Elapsed.TotalSeconds -ge $nextReport) {
+                            Write-JindaProgress $Activity $timer $percent
+                            $nextReport = $timer.Elapsed.TotalSeconds + 5
+                        }
+                    } while ($count -gt 0)
+                    if ($length -gt 0 -and $written -ne $length) { throw 'The installer download is incomplete.' }
+                }
+                finally { $outputStream.Dispose() }
+                Write-JindaProgress $Activity $timer 100
+                return
+            }
+            finally { $response.Dispose() }
+        }
+        throw 'Too many installer download redirects.'
+    }
+    finally { $deadline.Dispose(); $client.Dispose() }
+}
+
+function Invoke-JindaMsiWithProgress {
+    param([string]$Path, [string]$Activity, [string]$Properties)
+
+    $systemDirectory = if ([Environment]::Is64BitProcess) { 'System32' } else { 'Sysnative' }
+    $msiexec = Join-Path $env:WINDIR "$systemDirectory\msiexec.exe"
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    Write-JindaProgress $Activity $timer
+    $process = Start-Process -FilePath $msiexec -ArgumentList "/i ""$Path"" /qn /norestart $Properties" -WindowStyle Hidden -PassThru -ErrorAction Stop
+    try {
+        while (-not $process.WaitForExit(5000)) { Write-JindaProgress $Activity $timer }
+        $code = $process.ExitCode
+        if ($code -in @(0, 3010)) { Write-JindaProgress $Activity $timer 100 }
+        return $code
+    }
+    finally { $process.Dispose() }
+}
+
 function Install-JindaTailscaleClient {
     $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $package = @{
@@ -577,14 +725,13 @@ function Install-JindaTailscaleClient {
     $installer = Join-Path ([IO.Path]::GetTempPath()) ('Jinda-Tailscale-' + [guid]::NewGuid().ToString('N') + '.msi')
     try {
         Write-Host "Downloading Tailscale $release ($($package.Architecture))..."
-        Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $installer -MaximumRedirection 0 -TimeoutSec 300 -ErrorAction Stop
+        Save-JindaMsiWithProgress -Uri $uri -Path $installer -Activity 'Download Tailscale'
         if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $package.Sha256) {
             throw 'The Tailscale installer does not match the published SHA-256.'
         }
-        $msiexec = Join-Path $env:WINDIR 'System32\msiexec.exe'
-        $process = Start-Process -FilePath $msiexec -ArgumentList "/i ""$installer"" /qn /norestart" -Wait -PassThru -ErrorAction Stop
-        if ($process.ExitCode -notin @(0, 3010)) { throw "Tailscale MSI installation failed (exit code $($process.ExitCode))." }
-        return [int]$process.ExitCode
+        $code = Invoke-JindaMsiWithProgress -Path $installer -Activity 'Install Tailscale'
+        if ($code -notin @(0, 3010)) { throw "Tailscale MSI installation failed (exit code $code)." }
+        return $code
     }
     finally {
         if (Test-Path -LiteralPath $installer) { Remove-Item -LiteralPath $installer -ErrorAction SilentlyContinue }
@@ -655,6 +802,7 @@ function Connect-JindaUploadTailscale {
         Write-Host 'Finish Tailscale sign-in in the browser. Setup waits up to 90 seconds.'
         $timer = [Diagnostics.Stopwatch]::StartNew()
         while ($status.BackendState -eq 'NeedsLogin' -and $timer.Elapsed.TotalSeconds -lt 90) {
+            Write-JindaProgress 'Wait for Tailscale sign-in' $timer
             Start-Sleep -Seconds 3
             $status = Get-JindaUploadTailscaleStatus $Path
         }
@@ -947,6 +1095,8 @@ function Write-JindaWindowsUpdateStatus {
 
     if ($CheckForUpdates) {
         Write-Host 'Windows Update: checking for available updates. This may take a few minutes.'
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        Write-JindaProgress 'Check for Windows updates' $timer
         try {
             $session = New-Object -ComObject Microsoft.Update.Session -ErrorAction Stop
             $searcher = $session.CreateUpdateSearcher()
@@ -967,6 +1117,7 @@ function Write-JindaWindowsUpdateStatus {
                 $suffix = if ($articles) { " ($($articles -join ', '))" }
                 Write-Host "  - $($update.Title)$suffix"
             }
+            Write-JindaProgress 'Check for Windows updates' $timer 100
         }
         catch { Write-Warning "Windows Update check failed: $($_.Exception.Message)" }
     }
@@ -1062,25 +1213,39 @@ function Set-JindaSetupLan {
 }
 
 function Test-JindaSystemPowerShell7 {
-    $programFiles = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
-    $installRoot = (Join-Path $programFiles 'PowerShell') + '\'
-    return [bool](Get-JindaPowerShellCandidates | Where-Object {
-        $_.Version.Major -eq 7 -and $_.Path.StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase)
-    } | Select-Object -First 1)
+    return [bool](Get-JindaWinRMPowerShellRuntime)
 }
 
 function Install-JindaWinRMPowerShell7 {
-    $winget = Get-Command -Name 'winget.exe' -CommandType Application -ErrorAction Stop
+    if (Test-JindaSystemPowerShell7) { return 0 }
+
     $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-    $nativeArchitecture = if ($architecture -eq 'ARM64') { 'arm64' } else { 'x64' }
-    $PSNativeCommandUseErrorActionPreference = $false
-    & $winget.Source install --id Microsoft.PowerShell --exact --source winget --installer-type wix --scope machine --architecture $nativeArchitecture --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Host
-    $code = $LASTEXITCODE
-    if ($code -notin @(0, 3010)) {
-        throw ('WinGet PowerShell 7 MSI installation failed (0x{0:X8}).' -f ($code -band 0xFFFFFFFFL))
+    $package = @{
+        AMD64 = @{ Architecture = 'x64'; Sha256 = '630C66F5D33CC658B30A3D1DF597DA9A02324A8704F4A912D20A99A09AB9DB87' }
+        ARM64 = @{ Architecture = 'arm64'; Sha256 = 'ACB5B9C62D4EE060A62421E6FB1E862707A34AE1E850F989691F0FC3477AA72B' }
+    }[$architecture]
+    if (-not $package) { throw "The WinRM PowerShell 7.6 LTS MSI is unavailable for Windows architecture $architecture." }
+
+    $release = (Get-JindaWinRMPowerShellMinimumVersion).ToString()
+    # Microsoft publishes these release hashes at https://github.com/PowerShell/PowerShell/releases/tag/v7.6.11.
+    $uri = "https://github.com/PowerShell/PowerShell/releases/download/v$release/PowerShell-$release-win-$($package.Architecture).msi"
+    $installer = Join-Path ([IO.Path]::GetTempPath()) ('Jinda-PowerShell-' + [guid]::NewGuid().ToString('N') + '.msi')
+    try {
+        Save-JindaMsiWithProgress -Uri $uri -Path $installer -Activity "Download PowerShell $release LTS for WinRM" `
+            -RedirectHosts @('release-assets.githubusercontent.com', 'objects.githubusercontent.com')
+        if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256 -ErrorAction Stop).Hash -ne $package.Sha256) {
+            throw 'The PowerShell 7.6 LTS MSI does not match the SHA-256 published by Microsoft.'
+        }
+        $code = Invoke-JindaMsiWithProgress -Path $installer -Activity "Install system-wide PowerShell $release LTS for WinRM" `
+            -Properties 'ALLUSERS=1 ENABLE_PSREMOTING=0'
+        if ($code -notin @(0, 3010)) { throw "PowerShell 7.6 LTS MSI installation failed (exit code $code)." }
+        if ($code -eq 0 -and -not (Test-JindaSystemPowerShell7)) {
+            throw 'PowerShell 7.6 LTS was not detected as a system-wide MSI installation after setup.'
+        }
+        return $code
+    } finally {
+        if (Test-Path -LiteralPath $installer) { Remove-Item -LiteralPath $installer -ErrorAction SilentlyContinue }
     }
-    if ($code -ne 0) { return 3010 }
-    return 0
 }
 
 function Resolve-JindaSetupDependencies {
@@ -1090,17 +1255,17 @@ function Resolve-JindaSetupDependencies {
     $Options | Add-Member -NotePropertyName RegisterWinGet -NotePropertyValue $false -Force
     if ($Options.PowerShellRemoting -and -not (Test-JindaSystemPowerShell7)) {
         if (Test-JindaInteractiveConsole) {
-            $answer = Read-JindaYesNo -Prompt 'Install the system-wide 64-bit PowerShell 7 MSI required for WinRM?' -AllowOnly:($AllowOnly -and -not $Options.OnlyStep)
+            $answer = Read-JindaYesNo -Prompt 'Install the system-wide PowerShell 7.6 LTS MSI required for WinRM?' -AllowOnly:($AllowOnly -and -not $Options.OnlyStep)
             if ('Only' -eq $answer) { Set-JindaOnlyStep -Options $Options -Step InstallWinRMPowerShell7 }
             else { $Options.InstallWinRMPowerShell7 = [bool]$answer }
         }
         if (-not $Options.InstallWinRMPowerShell7) {
-            Write-Warning 'WinRM skipped because system-wide PowerShell 7 is unavailable and its installation was not selected.'
+            Write-Warning 'WinRM skipped because the system-wide PowerShell 7.6 LTS MSI is unavailable and its installation was not selected.'
             $Options.PowerShellRemoting = $false
         }
     }
 
-    $needsWinGet = $Options.InstallWinRMPowerShell7 -or $Options.InstallEssentialApps -or $Options.InstallOptionalApps -or
+    $needsWinGet = $Options.InstallEssentialApps -or $Options.InstallOptionalApps -or
         $Options.InstallPowerShell7 -or $Options.InstallClamAV -or $Options.RemoveDiscord -or $Options.RemoveUserDiscord -or
         $Options.OnlyStep -eq 'CloseVSCodeForUpdate'
     if ($needsWinGet -and (Test-JindaWinGetRegistrationNeeded)) {
@@ -1111,10 +1276,6 @@ function Resolve-JindaSetupDependencies {
         }
         if (-not $Options.RegisterWinGet) {
             Write-Warning 'WinGet registration was not selected. Skipping the steps that need it.'
-            if ($Options.InstallWinRMPowerShell7) {
-                $Options.InstallWinRMPowerShell7 = $false
-                $Options.PowerShellRemoting = $false
-            }
             foreach ($step in @('InstallEssentialApps', 'InstallOptionalApps', 'InstallPowerShell7', 'InstallClamAV',
                 'CloseVSCodeForUpdate', 'RemoveDiscord', 'RemoveUserDiscord')) {
                 if ($Options.PSObject.Properties[$step]) { $Options.$step = $false }
@@ -1294,7 +1455,7 @@ function Invoke-JindaInitialization {
     $registerExistingWinGet = $options.RegisterWinGet
     $installAppsSelected = $options.InstallEssentialApps -or $options.InstallOptionalApps
     $closeVSCodeOnly = $onlyStep -eq 'CloseVSCodeForUpdate' -and $options.CloseVSCodeForUpdate
-    $wingetAppsSelected = $installWinRMPowerShell7 -or $installAppsSelected -or $options.InstallPowerShell7 -or $options.InstallClamAV
+    $wingetAppsSelected = $installAppsSelected -or $options.InstallPowerShell7 -or $options.InstallClamAV
     $installSoftwareSelected = $installAppsSelected -or $options.InstallPowerShell7 -or $options.InstallClamAV -or $options.InstallYodeck -or $options.InstallXibo -or $options.OpenSSH -or $closeVSCodeOnly
     $configureWindows = -not $onlyStep -or $options.RemoteDesktop -or $options.PowerShellRemoting -or $options.RemoveBundledApps -or $options.LockChromeDownloads
     if ($onlyStep -and -not ($installSoftwareSelected -or $configureWindows -or $installWinRMPowerShell7 -or
@@ -1312,7 +1473,7 @@ function Invoke-JindaInitialization {
         'Install Xibo Player' = $options.InstallXibo
         'Install ClamAV for on-demand scans' = $options.InstallClamAV
         'Enable Remote Desktop (RDP)' = $options.RemoteDesktop
-        'Install system-wide PowerShell 7 for WinRM' = $installWinRMPowerShell7
+        'Install system-wide PowerShell 7.6 LTS for WinRM' = $installWinRMPowerShell7
         'Enable PowerShell remoting (WinRM)' = $options.PowerShellRemoting
         'Install OpenSSH' = $options.OpenSSH
         'Uninstall unwanted apps' = $options.RemoveBundledApps
@@ -1362,25 +1523,28 @@ function Invoke-JindaInitialization {
     if ($options.RemoveDiscord) { Invoke-JindaStep 'Uninstall Discord' { Uninstall-JindaDiscord } }
     if ($RepairWinGet -and $wingetAppsSelected -and -not $onlyStep) { Invoke-JindaStep 'Repair WinGet' { Repair-JindaWinGet } }
 
+    $setupTimer = [Diagnostics.Stopwatch]::StartNew()
     $winrmPowerShellCode = 0
     if ($installWinRMPowerShell7) {
-        Write-Host '[START] Install system-wide PowerShell 7 for WinRM'
+        Write-JindaProgress 'Jinda setup: prepare the WinRM runtime' $setupTimer
+        Write-Host '[START] Install system-wide PowerShell 7.6 LTS for WinRM'
         try {
             $winrmPowerShellCode = Install-JindaWinRMPowerShell7
             if ($options.PowerShellRemoting -and ($winrmPowerShellCode -eq 3010 -or -not (Test-JindaSystemPowerShell7))) {
-                Write-Warning 'WinRM skipped. Once the system-wide PowerShell 7 MSI is ready, run setup again to enable WinRM.'
+                Write-Warning 'WinRM skipped. Once the system-wide PowerShell 7.6 LTS MSI is ready, run setup again to enable WinRM.'
                 $options.PowerShellRemoting = $false
             }
         }
         catch {
             if ($onlyStep -eq 'InstallWinRMPowerShell7') { throw }
-            Write-Warning "WinRM skipped because PowerShell 7 installation failed: $($_.Exception.Message)"
+            Write-Warning "WinRM skipped because PowerShell 7.6 LTS installation failed: $($_.Exception.Message)"
             $options.PowerShellRemoting = $false
         }
     }
 
     $installCode = 0
     if ($installSoftwareSelected) {
+        Write-JindaProgress 'Jinda setup: software installation' $setupTimer
         $installArguments = @()
         if ($options.OpenSSH) {
             if (-not $SshPublicKey) {
@@ -1413,7 +1577,7 @@ function Invoke-JindaInitialization {
 
     $configCode = 0
     if (-not $onlyStep -or $options.RemoteDesktop -or $options.PowerShellRemoting -or $options.RemoveBundledApps -or $options.LockChromeDownloads) {
-        # PowerShell may have just been installed or upgraded; select it again.
+        Write-JindaProgress 'Jinda setup: Windows configuration' $setupTimer
         $configArguments = @('-Keyboard', $Keyboard)
         if ($onlyStep) { $configArguments += '-SelectedStepsOnly' }
         if ($options.RemoteDesktop) { $configArguments += '-EnableRemoteDesktop' }
@@ -1424,7 +1588,16 @@ function Invoke-JindaInitialization {
             $configArguments += @('-LanIPAddress', $options.LanIPAddress)
         }
         $configCode = Invoke-JindaStep 'Run Windows configuration (set-windows-english.ps1)' {
-            $code = Invoke-JindaChildProcess -Executable (Get-JindaPowerShell) -ScriptPath $config -ScriptArguments $configArguments -NonInteractive
+            # The configuration worker uses Windows PowerShell for Windows management cmdlets,
+            # then calls the installed PowerShell 7.6 MSI for its WinRM endpoint.
+            if ($options.PowerShellRemoting) {
+                $runtime = Get-JindaWindowsPowerShell
+                $arguments = $configArguments + '-WindowsLanguageWorker'
+            } else {
+                $runtime = Get-JindaPowerShell
+                $arguments = $configArguments
+            }
+            $code = Invoke-JindaChildProcess -Executable $runtime -ScriptPath $config -ScriptArguments $arguments -NonInteractive
             if ($code -notin @(0, 3010)) { throw "Windows configuration failed (exit code $code)." }
             $code
         }
@@ -1443,6 +1616,7 @@ function Invoke-JindaInitialization {
         Write-JindaWindowsVersion -IncludeSupport
     }
 
+    Write-JindaProgress 'Jinda setup: selected steps processed' $setupTimer 100
     if ($winrmPowerShellCode -eq 3010 -or $installCode -eq 3010 -or $configCode -eq 3010) {
         Write-Host 'Jinda setup completed. Restart Windows to apply the changes.'
         return 3010
@@ -1453,7 +1627,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.11.1 | Last modified: 2026-12-16 16:45:05 +01:00'
+    $build = 'Jinda init 1.12.0 | Last modified: 2026-12-16 17:01:21 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false

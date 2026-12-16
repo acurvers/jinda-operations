@@ -561,14 +561,11 @@ niet aangepast.
   blijven ongewijzigd. Andere custom firewallregels blijven ongemoeid en kunnen
   de uiteindelijke toegang beinvloeden.
 
-Bij WinRM = Y gebruikt de configuratie de nieuwste geinstalleerde stabiele,
-systeemwijd geïnstalleerde 64-bits PowerShell 7 om het endpoint `PowerShell.7` in te richten.
-Een ouder endpoint wordt bijgewerkt met behoud van zijn toegangsrechten.
-Met **Y** bij de afzonderlijke PowerShell 7-vraag installeert of actualiseert setup PowerShell 7 via MSIX voor
-het uitvoerende account. Voor inkomende PowerShell-sessies via OpenSSH of WinRM is
-een aparte systeeminstallatie nodig, zoals PowerShell 7.6 LTS via MSI.
-Voor WinRM gebruikt setup de nieuwste al aanwezige systeeminstallatie. Ontbreekt
-PowerShell 7, dan stopt de WinRM-configuratie vooraf met een duidelijke melding.
+Bij WinRM = Y gebruikt setup de systeembrede **PowerShell 7.6 LTS MSI** voor het endpoint
+`PowerShell.7`. Setup hergebruikt een passende installatie vanaf 7.6.11. Als die
+ontbreekt, biedt init het officiële Microsoft-pakket aan en controleert het de SHA-256 vóór installatie.
+Een bestaand endpoint wordt zo nodig bijgewerkt met behoud van zijn toegangsrechten.
+De afzonderlijke PowerShell 7-keuze installeert of actualiseert PowerShell via MSIX voor het uitvoerende account.
 WinRM = N slaat de inrichting van dit endpoint over. De inrichting kan de
 WinRM-service herstarten.
 

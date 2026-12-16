@@ -4,6 +4,7 @@
 # Laatste wijziging: 2026-12-16
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Selecteer voor WinRM het geregistreerde MSI-pakket van PowerShell 7.6 LTS en deel de voortgangsweergave - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Toon live DISM-voortgang en verstreken tijd bij de installatie van OpenSSH - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Laat DISM.exe de OpenSSH-capabilities overnemen bij een PowerShell-registratiefout - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Benoem de scriptuitvoering en de actieve stap in console en log - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -79,21 +80,50 @@ function Get-JindaWindowsPowerShell {
     return Join-Path $env:WINDIR "$systemDirectory\WindowsPowerShell\v1.0\powershell.exe"
 }
 
-function Get-JindaPowerShellCandidates {
-    $paths = @()
-    $paths += Join-Path $PSHOME 'pwsh.exe'
-    foreach ($root in @($env:ProgramW6432, $env:ProgramFiles) | Select-Object -Unique) {
-        if ($root) {
-            $folder = Join-Path $root 'PowerShell'
-            foreach ($directory in (Get-ChildItem -LiteralPath $folder -Directory -ErrorAction SilentlyContinue)) {
-                $paths += Join-Path $directory.FullName 'pwsh.exe'
+function Get-JindaPowerShellMsiPaths {
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+    try {
+        $versions = $machine.OpenSubKey('SOFTWARE\Microsoft\PowerShellCore\InstalledVersions')
+        if (-not $versions) { return }
+        try {
+            foreach ($name in $versions.GetSubKeyNames()) {
+                $entry = $versions.OpenSubKey($name)
+                if (-not $entry) { continue }
+                try {
+                    $location = [string]$entry.GetValue('InstallLocation', '')
+                    $productCode = [string]$entry.GetValue('ProductCode', '')
+                    if ($location -match '^[A-Za-z]:\\' -and $location -notmatch '[\\/]WindowsApps[\\/]' -and
+                        $productCode -match '^\{[a-fA-F0-9-]{36}\}$') {
+                        Join-Path $location 'pwsh.exe'
+                    }
+                }
+                finally { $entry.Dispose() }
             }
         }
+        finally { $versions.Dispose() }
     }
-    $paths += @(Get-Command pwsh.exe -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
-    if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
-        $paths += @(Get-AppxPackage -Name Microsoft.PowerShell -ErrorAction SilentlyContinue |
-            Where-Object InstallLocation | ForEach-Object { Join-Path $_.InstallLocation 'pwsh.exe' })
+    finally { $machine.Dispose() }
+}
+
+function Get-JindaPowerShellCandidates {
+    param([string[]]$CandidatePaths)
+
+    $paths = $CandidatePaths
+    if (-not $PSBoundParameters.ContainsKey('CandidatePaths')) {
+        $paths = @(Join-Path $PSHOME 'pwsh.exe')
+        foreach ($root in @($env:ProgramW6432, $env:ProgramFiles) | Select-Object -Unique) {
+            if ($root) {
+                $folder = Join-Path $root 'PowerShell'
+                foreach ($directory in (Get-ChildItem -LiteralPath $folder -Directory -ErrorAction SilentlyContinue)) {
+                    $paths += Join-Path $directory.FullName 'pwsh.exe'
+                }
+            }
+        }
+        $paths += @(Get-Command pwsh.exe -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+        if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
+            $paths += @(Get-AppxPackage -Name Microsoft.PowerShell -ErrorAction SilentlyContinue |
+                Where-Object InstallLocation | ForEach-Object { Join-Path $_.InstallLocation 'pwsh.exe' })
+        }
     }
     $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $nativeMachine = if ($architecture -eq 'ARM64') { 0xAA64 } else { 0x8664 }
@@ -120,6 +150,19 @@ function Get-JindaPowerShellCandidates {
     }
 }
 
+function Get-JindaWinRMPowerShellMinimumVersion {
+    return [version]'7.6.11'
+}
+
+function Get-JindaWinRMPowerShellRuntime {
+    $paths = @(Get-JindaPowerShellMsiPaths)
+    if (-not $paths.Count) { return }
+    $minimum = Get-JindaWinRMPowerShellMinimumVersion
+    Get-JindaPowerShellCandidates -CandidatePaths $paths | Where-Object {
+        $_.Path -in $paths -and $_.Version.Major -eq 7 -and $_.Version.Minor -eq 6 -and $_.Version -ge $minimum
+    } | Sort-Object Version -Descending | Select-Object -First 1
+}
+
 function Get-JindaPowerShell {
     param([switch]$WindowsPowerShell)
     if (-not $WindowsPowerShell) {
@@ -131,6 +174,22 @@ function Get-JindaPowerShell {
 
 function Get-JindaCurrentPowerShell {
     return (Get-Process -Id $PID).Path
+}
+
+function Write-JindaProgress {
+    param([string]$Activity, [Diagnostics.Stopwatch]$Timer, [int]$Percent = -1)
+
+    $barWidth = 20
+    if ($Percent -lt 0) {
+        $position = [int][Math]::Floor($Timer.Elapsed.TotalSeconds / 5) % $barWidth
+        $bar = ('-' * $position) + '>' + ('-' * ($barWidth - $position - 1))
+        $status = 'working'
+    } else {
+        $filled = [int][Math]::Floor($Percent * $barWidth / 100)
+        $bar = ('=' * $filled) + ('-' * ($barWidth - $filled))
+        $status = "$Percent%"
+    }
+    Write-Host "[PROGRESS] $Activity [$bar] $status | $($Timer.Elapsed.ToString('hh\:mm\:ss')) elapsed"
 }
 
 function Invoke-JindaStep {
@@ -692,7 +751,6 @@ function Invoke-JindaDismInstallWithProgress {
         $percent = $null
         $lastPercent = $null
         $lastReported = -5
-        $barWidth = 20
 
         while ($readLine -or -not $process.HasExited) {
             if (-not $readLine) {
@@ -713,17 +771,8 @@ function Invoke-JindaDismInstallWithProgress {
 
             $seconds = [int][Math]::Floor($timer.Elapsed.TotalSeconds)
             if ($seconds -ge ($lastReported + 5) -or ($percent -ne $lastPercent -and $seconds -gt $lastReported)) {
-                if ($null -eq $percent) {
-                    $position = [int][Math]::Floor($seconds / 5) % $barWidth
-                    $bar = ('-' * $position) + '>' + ('-' * ($barWidth - $position - 1))
-                    $status = 'working'
-                } else {
-                    $filled = [int][Math]::Floor($percent * $barWidth / 100)
-                    $bar = ('=' * $filled) + ('-' * ($barWidth - $filled))
-                    $status = "$percent%"
-                }
-                # The setup launcher captures child output, so print progress as console and log lines.
-                Write-Host "[PROGRESS] $Activity [$bar] $status | $($timer.Elapsed.ToString('hh\:mm\:ss')) elapsed"
+                $currentPercent = if ($null -eq $percent) { -1 } else { $percent }
+                Write-JindaProgress $Activity $timer $currentPercent
                 $lastReported = $seconds
                 $lastPercent = $percent
             }
@@ -1178,7 +1227,12 @@ function Install-JindaSoftware {
     }
 
     $appsSkippedForSignIn = @()
+    $softwareTimer = [Diagnostics.Stopwatch]::StartNew()
+    $packageIndex = 0
     foreach ($package in $packages) {
+        $percent = [Math]::Floor(100.0 * $packageIndex / $packages.Count)
+        $packageIndex++
+        Write-JindaProgress "Software steps ($packageIndex/$($packages.Count)): $($package.Name)" $softwareTimer $percent
         if ($package.Source -eq 'windows-capability') {
             if (Invoke-JindaStep 'Install and configure Windows OpenSSH' {
                 Install-JindaOpenSSH -LanIPAddress $LanIPAddress -SshPublicKey $SshPublicKey -WhatIf:$WhatIfPreference
@@ -1256,6 +1310,7 @@ function Install-JindaSoftware {
     if ($restartNeeded) {
         Write-Warning 'Software is installed. Restart Windows to complete the installation.'
     }
+    Write-JindaProgress "Software steps processed ($($packages.Count)/$($packages.Count))" $softwareTimer 100
     return $restartNeeded
 }
 

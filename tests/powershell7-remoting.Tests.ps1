@@ -1,10 +1,11 @@
 # Auteur: Codex (AI)
 # Datum aanmaak: 2026-11-04
-# Laatste wijziging: 2026-12-09
+# Laatste wijziging: 2026-12-16
 # Doel: Testen welke PowerShell-runtime WinRM gebruikt en hoe het endpoint wordt geconfigureerd.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test dat alleen de geregistreerde en bijgewerkte PowerShell 7.6 LTS MSI voor WinRM wordt gekozen - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-09 - Test dat WinRM PowerShell via MSIX overslaat - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'set-windows-english.ps1')
 
@@ -14,20 +15,23 @@ function Invoke-JindaFakeRemotingRuntime {
 }
 
 Describe 'Selecting the installed PowerShell 7 remoting runtime' {
-    It 'chooses the newest service-accessible version 7 and skips MSIX and its alias' {
+    It 'chooses the newest registered 7.6 LTS MSI and skips Store and portable installations' {
+        Mock Get-JindaPowerShellMsiPaths { 'C:\PowerShell\7.6\pwsh.exe'; 'C:\PowerShell\7.7\pwsh.exe'; 'C:\PowerShell\stale\pwsh.exe' }
         Mock Get-JindaPowerShellCandidates {
-            [pscustomobject]@{ Path = 'C:\PowerShell\7.4\pwsh.exe'; Version = [version]'7.4.1' }
-            [pscustomobject]@{ Path = 'C:\PowerShell\8\pwsh.exe'; Version = [version]'8.0.0' }
+            [pscustomobject]@{ Path = 'C:\PowerShell\stale\pwsh.exe'; Version = [version]'7.6.10' }
+            [pscustomobject]@{ Path = 'C:\PowerShell\7.7\pwsh.exe'; Version = [version]'7.7.1' }
             [pscustomobject]@{ Path = 'C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.1.0_x64__8wekyb3d8bbwe\pwsh.exe'; Version = [version]'7.7.1' }
             [pscustomobject]@{ Path = 'C:\Users\setup\AppData\Local\Microsoft\WindowsApps\pwsh.exe'; Version = [version]'7.7.1' }
-            [pscustomobject]@{ Path = 'C:\PowerShell\7\pwsh.exe'; Version = [version]'7.6.9' }
+            [pscustomobject]@{ Path = 'C:\PowerShell\portable\pwsh.exe'; Version = [version]'7.6.12' }
+            [pscustomobject]@{ Path = 'C:\PowerShell\7.6\pwsh.exe'; Version = [version]'7.6.11' }
         }
-        (Get-JindaPowerShell7RemotingRuntime).Path | Should Be 'C:\PowerShell\7\pwsh.exe'
+        (Get-JindaPowerShell7RemotingRuntime).Path | Should Be 'C:\PowerShell\7.6\pwsh.exe'
     }
 
     It 'reports a missing version 7 without silently choosing Windows PowerShell' {
+        Mock Get-JindaPowerShellMsiPaths {}
         Mock Get-JindaPowerShellCandidates {}
-        { Get-JindaPowerShell7RemotingRuntime } | Should Throw 'WinRM requires a system-wide stable 64-bit PowerShell 7'
+        { Get-JindaPowerShell7RemotingRuntime } | Should Throw 'WinRM requires the system-wide PowerShell 7.6 LTS MSI'
     }
 }
 
@@ -64,7 +68,7 @@ Describe 'Launching the native PowerShell 7 worker without system changes in tes
     }
 }
 
-if ($PSVersionTable.PSEdition -eq 'Core') {
+if ($PSVersionTable.PSEdition -eq 'Core' -and $PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -eq 6) {
     Describe 'PowerShell 7 endpoint registration with all changes mocked' {
         BeforeEach {
             $script:endpointVersion = [version]('{0}.{1}' -f $PSVersionTable.PSVersion.Major, $PSVersionTable.PSVersion.Minor)
@@ -138,7 +142,7 @@ if ($PSVersionTable.PSEdition -eq 'Core') {
 }
 else {
     Describe 'Rejecting the wrong endpoint-worker runtime' {
-        It 'refuses to configure PowerShell 7 from Windows PowerShell 5.1' {
+        It 'refuses to configure the endpoint from a runtime outside the 7.6 series' {
             Mock Enable-PSRemoting { throw 'Wrong runtime must not enable remoting' }
             { Enable-JindaPowerShell7Endpoint } | Should Throw 'must run in stable PowerShell 7'
             Assert-MockCalled Enable-PSRemoting -Times 0 -Exactly -Scope It

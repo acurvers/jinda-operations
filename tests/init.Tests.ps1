@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de systeembrede WinRM-MSI, integriteitscontrole en PowerShell-worker - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de vroege DS218-voorbereiding, opgeslagen referentie en logupload bij O en fouten - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de versie en namen van falende stappen in het setuplog - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de eindrapportage van remote toegang, luisteradressen en regelfilters - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -410,7 +411,7 @@ Describe 'Initialization orchestrates the two existing scripts' {
         $options = [pscustomobject]@{ OnlyStep = 'PowerShellRemoting'; PowerShellRemoting = $true; LanIPAddress = '10.20.30.40' }
         Invoke-JindaInitialization -SetupOptions $options -RepairWinGet | Should Be 0
         $script:initLaunches.Count | Should Be 1
-        ($script:initLaunches[0].Arguments -join ' ') | Should Be '-Keyboard USInternational -SelectedStepsOnly -EnableWinRM -LanIPAddress 10.20.30.40'
+        ($script:initLaunches[0].Arguments -join ' ') | Should Be '-Keyboard USInternational -SelectedStepsOnly -EnableWinRM -LanIPAddress 10.20.30.40 -WindowsLanguageWorker'
         Assert-MockCalled Repair-JindaWinGet -Times 0 -Exactly -Scope It
         Assert-MockCalled Write-JindaWindowsUpdateStatus -Times 0 -Exactly -Scope It
     }
@@ -610,7 +611,8 @@ Describe 'Initialization orchestrates the two existing scripts' {
             }
         }
         Invoke-JindaInitialization -WindowsHelloStatus 'Settings opened' | Should Be 0
-        ($script:initLaunches[1].Arguments -join ' ') | Should Be '-Keyboard USInternational -EnableRemoteDesktop -EnableWinRM -LanIPAddress 10.20.30.40'
+        ($script:initLaunches[1].Arguments -join ' ') | Should Be '-Keyboard USInternational -EnableRemoteDesktop -EnableWinRM -LanIPAddress 10.20.30.40 -WindowsLanguageWorker'
+        $script:initLaunches[1].Executable | Should Match '\\WindowsPowerShell\\'
         Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -eq 'Setup choices' }
         Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -eq '  Install essential apps: Yes' }
         Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -eq '  Install optional apps: No' }
@@ -1048,12 +1050,55 @@ Describe 'DS218 device provisioning without an installer prompt' {
 
 Describe 'Tailscale MSI validation' {
     It 'refuses to execute a download if the hash differs from the published checksum' {
-        Mock Invoke-WebRequest {}
+        Mock Save-JindaMsiWithProgress {}
         Mock Get-FileHash { [pscustomobject]@{ Hash = 'invalid' } }
-        Mock Start-Process {}
+        Mock Invoke-JindaMsiWithProgress {}
         Mock Write-Host {}
         { Install-JindaTailscaleClient } | Should Throw 'published SHA-256'
-        Assert-MockCalled Start-Process -Times 0 -Exactly -Scope It
+        Assert-MockCalled Invoke-JindaMsiWithProgress -Times 0 -Exactly -Scope It
+    }
+}
+
+Describe 'PowerShell 7.6 LTS MSI for WinRM' {
+    BeforeEach {
+        $script:winrmMsiInstalled = $false
+        Mock Test-JindaSystemPowerShell7 { $script:winrmMsiInstalled }
+        Mock Save-JindaMsiWithProgress {}
+        Mock Get-FileHash {
+            $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+            $hash = if ($architecture -eq 'ARM64') {'ACB5B9C62D4EE060A62421E6FB1E862707A34AE1E850F989691F0FC3477AA72B'}
+                else {'630C66F5D33CC658B30A3D1DF597DA9A02324A8704F4A912D20A99A09AB9DB87'}
+            [pscustomobject]@{ Hash = $hash }
+        }
+        Mock Invoke-JindaMsiWithProgress { $script:winrmMsiInstalled = $true; 0 }
+        Mock Test-Path { $false }
+    }
+
+    It 'installs the verified Microsoft release for the machine and delegates WinRM configuration to the worker' {
+        Install-JindaWinRMPowerShell7 | Should Be 0
+        Assert-MockCalled Save-JindaMsiWithProgress -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Uri.AbsoluteUri -match '^https://github\.com/PowerShell/PowerShell/releases/download/v7\.6\.11/PowerShell-7\.6\.11-win-(x64|arm64)\.msi$'
+        }
+        Assert-MockCalled Invoke-JindaMsiWithProgress -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Properties -eq 'ALLUSERS=1 ENABLE_PSREMOTING=0'
+        }
+    }
+
+    It 'does not try to install an MSI with an unexpected digest' {
+        Mock Get-FileHash { [pscustomobject]@{ Hash = 'invalid' } }
+        { Install-JindaWinRMPowerShell7 } | Should Throw 'SHA-256 published by Microsoft'
+        Assert-MockCalled Invoke-JindaMsiWithProgress -Times 0 -Exactly -Scope It
+    }
+
+    It 'does not report success until the MSI runtime is available' {
+        Mock Invoke-JindaMsiWithProgress { 0 }
+        { Install-JindaWinRMPowerShell7 } | Should Throw 'was not detected'
+    }
+
+    It 'propagates restart required without trying to use PowerShell before the restart' {
+        Mock Invoke-JindaMsiWithProgress { 3010 }
+        Install-JindaWinRMPowerShell7 | Should Be 3010
+        Assert-MockCalled Test-JindaSystemPowerShell7 -Times 1 -Exactly -Scope It
     }
 }
 

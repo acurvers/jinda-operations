@@ -1,9 +1,30 @@
+# Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
+# Datum aanmaak: 2026-10-11
+# Laatste wijziging: 2026-12-16
+# Doel: Windows-configuratie en voortgang bij installatie van het taalpakket offline testen.
+# AI-chatnaam: Onbekend
+# AI-chatlink: Onbekend
+# Wijzigingshistorie:
+# 2026-12-16 - Test de achtergrondtaak voor het taalpakket met voortgang in de console - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # Run with the bundled Pester in Windows PowerShell 5.1.
 # Every command that changes Windows or installs a language is mocked.
 $projectPath = Split-Path -Parent $PSScriptRoot
 . (Join-Path $projectPath 'set-windows-english.ps1')
 Import-Module International
 Import-Module LanguagePackManagement
+
+Describe 'Display language pack progress' {
+    It 'waits for the installation job and shows progress without copying regional settings' {
+        Mock Install-Language { Start-Job { 'Language pack test result' } }
+        Mock Write-Host {}
+        Install-JindaEnglishLanguagePack
+        Assert-MockCalled Install-Language -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Language -eq 'en-US' -and $ExcludeFeatures -and $AsJob -and -not $CopyToSettings
+        }
+        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -like '*en-US display language pack*working*' }
+        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -like '*en-US display language pack*100%*' }
+    }
+}
 
 Describe 'Microsoft Store updates' {
     BeforeEach {
@@ -134,7 +155,7 @@ Describe 'Windows English system defaults' {
             }
             Write-Output -NoEnumerate $result
         }
-        Mock Install-Language { $script:packInstalled = $true }
+        Mock Install-JindaEnglishLanguagePack { $script:packInstalled = $true }
         Mock Get-WinUserLanguageList {
             $oldList = New-WinUserLanguageList -Language 'nl-NL'
             $english = New-WinUserLanguageList -Language 'en-US'
@@ -158,7 +179,7 @@ Describe 'Windows English system defaults' {
     It 'makes no changes or downloads for WhatIf' {
         Set-JindaWindowsEnglish -Keyboard USInternational -WhatIf
         $script:mutationOrder.Count | Should Be 0
-        Assert-MockCalled Install-Language -Times 0 -Exactly -Scope It
+        Assert-MockCalled Install-JindaEnglishLanguagePack -Times 0 -Exactly -Scope It
         Assert-MockCalled Get-InstalledLanguage -Times 0 -Exactly -Scope It
     }
 
@@ -169,7 +190,7 @@ Describe 'Windows English system defaults' {
         Assert-MockCalled Set-WinUILanguageOverride -Times 1 -Exactly -Scope It -ParameterFilter { $Language.Name -eq 'en-US' }
         Assert-MockCalled Set-WinDefaultInputMethodOverride -Times 1 -Exactly -Scope It -ParameterFilter { $InputTip -eq '0409:00000409' }
         Assert-MockCalled Copy-UserInternationalSettingsToSystem -Times 1 -Exactly -Scope It -ParameterFilter { $WelcomeScreen -eq $true -and $NewUser -eq $true }
-        Assert-MockCalled Install-Language -Times 0 -Exactly -Scope It
+        Assert-MockCalled Install-JindaEnglishLanguagePack -Times 0 -Exactly -Scope It
         $script:mutationOrder[0] | Should Be 'PreserveCulture'
         $script:mutationOrder[$script:mutationOrder.Count - 1] | Should Be 'CopyDefaults'
     }
@@ -190,7 +211,7 @@ Describe 'Windows English system defaults' {
     It 'installs a missing display pack before applying settings' {
         $script:packInstalled = $false
         Set-JindaWindowsEnglish
-        Assert-MockCalled Install-Language -Times 1 -Exactly -Scope It -ParameterFilter { $Language -eq 'en-US' -and $ExcludeFeatures -and -not $CopyToSettings }
+        Assert-MockCalled Install-JindaEnglishLanguagePack -Times 1 -Exactly -Scope It
         Assert-MockCalled Get-InstalledLanguage -Times 2 -Exactly -Scope It
         $script:mutationOrder.Count | Should Be 7
     }
@@ -198,7 +219,7 @@ Describe 'Windows English system defaults' {
     It 'applies the installed US display pack without reapplying an uninstalled UK preference' {
         $script:gbPreferred = $true
         Set-JindaWindowsEnglish
-        Assert-MockCalled Install-Language -Times 0 -Exactly -Scope It
+        Assert-MockCalled Install-JindaEnglishLanguagePack -Times 0 -Exactly -Scope It
         Assert-MockCalled Set-WinUserLanguageList -Times 1 -Exactly -Scope It -ParameterFilter {
             ($LanguageList.LanguageTag -join ',') -eq 'en-US,nl-NL'
         }
@@ -209,8 +230,7 @@ Describe 'Windows English system defaults' {
         $script:gbPreferred = $true
         $script:gbPackInstalled = $true
         Set-JindaWindowsEnglish
-        Assert-MockCalled Install-Language -Times 1 -Exactly -Scope It
-        Assert-MockCalled Install-Language -Times 1 -Exactly -Scope It -ParameterFilter { $Language -eq 'en-US' }
+        Assert-MockCalled Install-JindaEnglishLanguagePack -Times 1 -Exactly -Scope It
         Assert-MockCalled Set-WinUserLanguageList -Times 1 -Exactly -Scope It -ParameterFilter {
             ($LanguageList.LanguageTag -join ',') -eq 'en-US,nl-NL,en-GB'
         }
@@ -218,14 +238,14 @@ Describe 'Windows English system defaults' {
 
     It 'stops before changing settings when installation fails' {
         $script:packInstalled = $false
-        Mock Install-Language { throw 'Language download failed' }
+        Mock Install-JindaEnglishLanguagePack { throw 'Language download failed' }
         { Set-JindaWindowsEnglish } | Should Throw 'Language download failed'
         $script:mutationOrder.Count | Should Be 0
     }
 
     It 'stops if installation returns without a usable display pack' {
         $script:packInstalled = $false
-        Mock Install-Language {}
+        Mock Install-JindaEnglishLanguagePack {}
         { Set-JindaWindowsEnglish } | Should Throw 'display language pack is not available yet'
         $script:mutationOrder.Count | Should Be 0
     }
@@ -234,7 +254,7 @@ Describe 'Windows English system defaults' {
         Mock Test-JindaAdministrator { $false }
         { Set-JindaWindowsEnglish } | Should Throw 'Run as administrator'
         $script:mutationOrder.Count | Should Be 0
-        Assert-MockCalled Install-Language -Times 0 -Exactly -Scope It
+        Assert-MockCalled Install-JindaEnglishLanguagePack -Times 0 -Exactly -Scope It
     }
 
     It 'rejects unsupported Windows versions' {

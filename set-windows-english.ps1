@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Selecteer voor WinRM het geregistreerde MSI-pakket van PowerShell 7.6 LTS en deel de voortgangsweergave - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Benoem de scriptuitvoering en de actieve stap in console en log - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Sla de algemene Windows-configuratie over als init.ps1 alleen een gekozen stap uitvoert - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-09 - Codex (AI): Kies een systeeminstallatie van PowerShell voor WinRM - Controleer SSH- en WinRM-toegang - codex://threads/01a259e7-82e1-74e1-9e92-ee564da4390d
@@ -70,21 +71,50 @@ function Get-JindaWindowsPowerShell {
     return Join-Path $env:WINDIR "$systemDirectory\WindowsPowerShell\v1.0\powershell.exe"
 }
 
-function Get-JindaPowerShellCandidates {
-    $paths = @()
-    $paths += Join-Path $PSHOME 'pwsh.exe'
-    foreach ($root in @($env:ProgramW6432, $env:ProgramFiles) | Select-Object -Unique) {
-        if ($root) {
-            $folder = Join-Path $root 'PowerShell'
-            foreach ($directory in (Get-ChildItem -LiteralPath $folder -Directory -ErrorAction SilentlyContinue)) {
-                $paths += Join-Path $directory.FullName 'pwsh.exe'
+function Get-JindaPowerShellMsiPaths {
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+    try {
+        $versions = $machine.OpenSubKey('SOFTWARE\Microsoft\PowerShellCore\InstalledVersions')
+        if (-not $versions) { return }
+        try {
+            foreach ($name in $versions.GetSubKeyNames()) {
+                $entry = $versions.OpenSubKey($name)
+                if (-not $entry) { continue }
+                try {
+                    $location = [string]$entry.GetValue('InstallLocation', '')
+                    $productCode = [string]$entry.GetValue('ProductCode', '')
+                    if ($location -match '^[A-Za-z]:\\' -and $location -notmatch '[\\/]WindowsApps[\\/]' -and
+                        $productCode -match '^\{[a-fA-F0-9-]{36}\}$') {
+                        Join-Path $location 'pwsh.exe'
+                    }
+                }
+                finally { $entry.Dispose() }
             }
         }
+        finally { $versions.Dispose() }
     }
-    $paths += @(Get-Command pwsh.exe -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
-    if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
-        $paths += @(Get-AppxPackage -Name Microsoft.PowerShell -ErrorAction SilentlyContinue |
-            Where-Object InstallLocation | ForEach-Object { Join-Path $_.InstallLocation 'pwsh.exe' })
+    finally { $machine.Dispose() }
+}
+
+function Get-JindaPowerShellCandidates {
+    param([string[]]$CandidatePaths)
+
+    $paths = $CandidatePaths
+    if (-not $PSBoundParameters.ContainsKey('CandidatePaths')) {
+        $paths = @(Join-Path $PSHOME 'pwsh.exe')
+        foreach ($root in @($env:ProgramW6432, $env:ProgramFiles) | Select-Object -Unique) {
+            if ($root) {
+                $folder = Join-Path $root 'PowerShell'
+                foreach ($directory in (Get-ChildItem -LiteralPath $folder -Directory -ErrorAction SilentlyContinue)) {
+                    $paths += Join-Path $directory.FullName 'pwsh.exe'
+                }
+            }
+        }
+        $paths += @(Get-Command pwsh.exe -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+        if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
+            $paths += @(Get-AppxPackage -Name Microsoft.PowerShell -ErrorAction SilentlyContinue |
+                Where-Object InstallLocation | ForEach-Object { Join-Path $_.InstallLocation 'pwsh.exe' })
+        }
     }
     $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $nativeMachine = if ($architecture -eq 'ARM64') { 0xAA64 } else { 0x8664 }
@@ -111,6 +141,19 @@ function Get-JindaPowerShellCandidates {
     }
 }
 
+function Get-JindaWinRMPowerShellMinimumVersion {
+    return [version]'7.6.11'
+}
+
+function Get-JindaWinRMPowerShellRuntime {
+    $paths = @(Get-JindaPowerShellMsiPaths)
+    if (-not $paths.Count) { return }
+    $minimum = Get-JindaWinRMPowerShellMinimumVersion
+    Get-JindaPowerShellCandidates -CandidatePaths $paths | Where-Object {
+        $_.Path -in $paths -and $_.Version.Major -eq 7 -and $_.Version.Minor -eq 6 -and $_.Version -ge $minimum
+    } | Sort-Object Version -Descending | Select-Object -First 1
+}
+
 function Get-JindaPowerShell {
     param([switch]$WindowsPowerShell)
     if (-not $WindowsPowerShell) {
@@ -122,6 +165,22 @@ function Get-JindaPowerShell {
 
 function Get-JindaCurrentPowerShell {
     return (Get-Process -Id $PID).Path
+}
+
+function Write-JindaProgress {
+    param([string]$Activity, [Diagnostics.Stopwatch]$Timer, [int]$Percent = -1)
+
+    $barWidth = 20
+    if ($Percent -lt 0) {
+        $position = [int][Math]::Floor($Timer.Elapsed.TotalSeconds / 5) % $barWidth
+        $bar = ('-' * $position) + '>' + ('-' * ($barWidth - $position - 1))
+        $status = 'working'
+    } else {
+        $filled = [int][Math]::Floor($Percent * $barWidth / 100)
+        $bar = ('=' * $filled) + ('-' * ($barWidth - $filled))
+        $status = "$Percent%"
+    }
+    Write-Host "[PROGRESS] $Activity [$bar] $status | $($Timer.Elapsed.ToString('hh\:mm\:ss')) elapsed"
 }
 
 function Invoke-JindaStep {
@@ -248,13 +307,9 @@ function Assert-LanRemoteAccessAdministrator {
 }
 
 function Get-JindaPowerShell7RemotingRuntime {
-    # MSIX and its execution alias are account-specific. The WinRM service needs a system-accessible runtime.
-    $runtime = Get-JindaPowerShellCandidates | Where-Object {
-        $_.Version.Major -eq 7 -and $_.Path -notmatch '[\\/]WindowsApps[\\/]'
-    } |
-        Sort-Object Version -Descending | Select-Object -First 1
+    $runtime = Get-JindaWinRMPowerShellRuntime
     if (-not $runtime) {
-        throw 'WinRM requires a system-wide stable 64-bit PowerShell 7. Install it, then enable WinRM again.'
+        throw 'WinRM requires the system-wide PowerShell 7.6 LTS MSI. Run init.ps1 to prepare it and enable WinRM.'
     }
     return $runtime
 }
@@ -264,9 +319,9 @@ function Enable-JindaPowerShell7Endpoint {
     param()
     $ErrorActionPreference = 'Stop'
     if (-not $PSCmdlet.ShouldProcess('PowerShell.7', 'Enable remoting with this PowerShell installation')) { return }
-    if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion.Major -ne 7 -or
+    if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion.Major -ne 7 -or $PSVersionTable.PSVersion.Minor -ne 6 -or
         $PSVersionTable.PSVersion.ToString() -match '-') {
-        throw 'The WinRM endpoint worker must run in stable PowerShell 7.'
+        throw 'The WinRM endpoint worker must run in stable PowerShell 7.6 LTS.'
     }
     Enable-PSRemoting -SkipNetworkProfileCheck -Force -Confirm:$false -ErrorAction Stop
     $endpoint = Get-PSSessionConfiguration -Name 'PowerShell.7' -ErrorAction Stop
@@ -574,6 +629,23 @@ function Test-JindaEnglishLanguagePack {
     return $false
 }
 
+function Install-JindaEnglishLanguagePack {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $activity = 'Download and install the en-US display language pack'
+    Write-JindaProgress $activity $timer
+    # CopyToSettings would also change regional formats.
+    $job = Install-Language -Language 'en-US' -ExcludeFeatures -AsJob -ErrorAction Stop
+    $finished = $false
+    try {
+        while (-not (Wait-Job -Job $job -Timeout 5 -ErrorAction Stop)) { Write-JindaProgress $activity $timer }
+        $finished = $true
+        $null = Receive-Job -Job $job -ErrorAction Stop
+        if ($job.State -ne 'Completed') { throw "Windows language installation ended in state $($job.State)." }
+        Write-JindaProgress $activity $timer 100
+    }
+    finally { if ($finished) { Remove-Job -Job $job -ErrorAction SilentlyContinue } }
+}
+
 function Set-JindaWindowsEnglish {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -629,7 +701,7 @@ function Set-JindaWindowsEnglish {
     if (-not (Test-JindaEnglishLanguagePack)) {
         Write-Host 'Downloading and installing the en-US display language pack. This may take several minutes...'
         # Geen CopyToSettings: dat zou ook de regionale notatie veranderen.
-        $null = Install-Language -Language 'en-US' -ExcludeFeatures -ErrorAction Stop
+        Install-JindaEnglishLanguagePack
         if (-not (Test-JindaEnglishLanguagePack)) {
             throw 'The en-US display language pack is not available yet. Restart Windows and run the script again.'
         }
@@ -958,24 +1030,39 @@ function Invoke-JindaConfiguration {
             Get-LanRemoteAccessPlan -Address $LanIPAddress -EnableRemoteDesktop:$EnableRemoteDesktop -EnableWinRM:$EnableWinRM -SkipPing:$SelectedStepsOnly
         }
     }
+    $steps = [ordered]@{}
     if (-not $SelectedStepsOnly) {
-        Invoke-JindaStep 'Set the Windows display language and keyboard layout' { Set-JindaWindowsEnglish -Keyboard $Keyboard }
-        Invoke-JindaStep 'Set the local password expiration policy' { Set-JindaLocalPasswordAgePolicy }
-        Invoke-JindaStep 'Set Windows event log sizes' { Set-JindaEventLogSizes }
-        Invoke-JindaStep 'Set the local blank-password policy' { Set-JindaBlankPasswordPolicy }
-        Invoke-JindaStep 'Configure browser bookmarks' { Set-JindaBrowserBookmarks }
+        $steps['Set the Windows display language and keyboard layout'] = { Set-JindaWindowsEnglish -Keyboard $Keyboard }
+        $steps['Set the local password expiration policy'] = { Set-JindaLocalPasswordAgePolicy }
+        $steps['Set Windows event log sizes'] = { Set-JindaEventLogSizes }
+        $steps['Set the local blank-password policy'] = { Set-JindaBlankPasswordPolicy }
+        $steps['Configure browser bookmarks'] = { Set-JindaBrowserBookmarks }
     }
-    if ($LockChromeDownloads) {
-        Invoke-JindaStep 'Restrict Chrome downloads to the Downloads folder' { Set-JindaChromeDownloadDirectory }
-    }
+    if ($LockChromeDownloads) { $steps['Restrict Chrome downloads to the Downloads folder'] = { Set-JindaChromeDownloadDirectory } }
     if ($remotePlan) {
-        Write-Host ''
-        $remotePlan | Select-Object Address, RemoteAddresses, WinRMRemoteAddresses, PingRemoteAddresses, InterfaceAlias, EnableRemoteDesktop, EnableWinRM | Format-List | Out-Host
-        Invoke-JindaStep 'Apply the selected LAN remote access configuration' { Invoke-LanRemoteAccessSetup -Plan $remotePlan | Out-Host }
+        $steps['Apply the selected LAN remote access configuration'] = {
+            $remotePlan | Select-Object Address, RemoteAddresses, WinRMRemoteAddresses, PingRemoteAddresses, InterfaceAlias, EnableRemoteDesktop, EnableWinRM | Format-List | Out-Host
+            Invoke-LanRemoteAccessSetup -Plan $remotePlan | Out-Host
+        }
     }
-    $restartNeeded = $RemoveBundledApps -and (Invoke-JindaStep 'Uninstall selected bundled Windows apps' { Uninstall-JindaBundledApps })
-    Write-Host ''
-    if (-not $SelectedStepsOnly) { Invoke-JindaStep 'Configure Microsoft Store updates' { Set-JindaStoreUpdates } }
+    $removeAppsStep = 'Uninstall selected bundled Windows apps'
+    if ($RemoveBundledApps) { $steps[$removeAppsStep] = { Uninstall-JindaBundledApps } }
+    if (-not $SelectedStepsOnly) { $steps['Configure Microsoft Store updates'] = { Set-JindaStoreUpdates } }
+
+    $restartNeeded = $false
+    $configurationTimer = [Diagnostics.Stopwatch]::StartNew()
+    $stepIndex = 0
+    foreach ($step in $steps.GetEnumerator()) {
+        $percent = [Math]::Floor(100.0 * $stepIndex / $steps.Count)
+        $stepIndex++
+        Write-JindaProgress "Windows configuration ($stepIndex/$($steps.Count)): $($step.Key)" $configurationTimer $percent
+        if ($step.Key -eq $removeAppsStep) {
+            $restartNeeded = Invoke-JindaStep $step.Key $step.Value
+        } else {
+            Invoke-JindaStep $step.Key $step.Value
+        }
+    }
+    if ($steps.Count) { Write-JindaProgress 'Windows configuration steps processed' $configurationTimer 100 }
     if ($restartNeeded) { return 3010 }
     return 0
 }
