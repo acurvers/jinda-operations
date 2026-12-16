@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de LTS-startcontrole en uitgestelde verwijdering van PowerShell 7 uit de Store - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de promptloze logupload en de vroege HTTPS-bereikbaarheidscontrole - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test dat alleen de gekozen energiestap naar de configuratie gaat - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de systeembrede WinRM-MSI, integriteitscontrole en PowerShell-worker - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -429,6 +430,17 @@ Describe 'Initialization orchestrates the two existing scripts' {
         $script:initLaunches.Count | Should Be 1
         $script:initLaunches[0].Path | Should Match 'set-windows-english\.ps1$'
         ($script:initLaunches[0].Arguments -join ' ') | Should Be '-Keyboard USInternational -SelectedStepsOnly -KeepPcOnline'
+    }
+
+    It 'runs Store removal alone and waits for a required MSI restart' {
+        Mock Uninstall-JindaStorePowerShell7 {}
+        Mock Install-JindaWinRMPowerShell7 { 3010 }
+        $options = [pscustomobject]@{ OnlyStep = 'RemoveStorePowerShell7'; RemoveStorePowerShell7 = $true; InstallWinRMPowerShell7 = $false }
+        Invoke-JindaInitialization -SetupOptions $options | Should Be 0
+        $options.InstallWinRMPowerShell7 = $true
+        Invoke-JindaInitialization -SetupOptions $options | Should Be 3010
+        $script:initLaunches.Count | Should Be 0
+        Assert-MockCalled Uninstall-JindaStorePowerShell7 -Times 1 -Exactly -Scope It
     }
 
     It 'runs a PowerShell-only plan without starting the Windows configuration worker' {
@@ -1136,6 +1148,40 @@ function Get-JindaTailscaleStatus {
 function Invoke-JindaTailscaleCli {
     param([string]$Path, [string[]]$Arguments)
     throw 'Tailscale commands must be mocked in init tests.'
+}
+
+function Invoke-JindaTestLtsExecutable {
+    $global:LASTEXITCODE = $script:ltsStartupExit
+}
+
+Describe 'PowerShell Store app removal' {
+    BeforeEach {
+        $script:ltsStartupExit = 0
+        $script:storePackageRemoved = $false
+        Mock Get-JindaWinRMPowerShellRuntime { [pscustomobject]@{ Path = 'Invoke-JindaTestLtsExecutable' } }
+        Mock Get-AppxPackage {
+            if (-not $script:storePackageRemoved) {
+                [pscustomobject]@{ Version = '7.7.1.0'; IsBundle = $false; PackageFullName = 'Microsoft.PowerShell_7.7.1.0_x64' }
+            }
+        }
+        Mock Remove-AppxPackage { $script:storePackageRemoved = $true }
+    }
+
+    It 'removes the stable Store app for every user only after the MSI executable starts' {
+        Uninstall-JindaStorePowerShell7
+        Assert-MockCalled Remove-AppxPackage -Times 1 -Exactly -Scope It -ParameterFilter {
+            $AllUsers -and $Package -eq 'Microsoft.PowerShell_7.7.1.0_x64'
+        }
+        Assert-MockCalled Get-AppxPackage -Times 2 -Exactly -Scope It -ParameterFilter {
+            $AllUsers -and $Name -eq 'Microsoft.PowerShell'
+        }
+    }
+
+    It 'leaves the Store app available if the LTS executable fails to start' {
+        $script:ltsStartupExit = 1
+        { Uninstall-JindaStorePowerShell7 } | Should Throw 'did not start successfully'
+        Assert-MockCalled Remove-AppxPackage -Times 0 -Exactly -Scope It
+    }
 }
 
 Describe 'Tailscale sign-in for DS218 uploads' {

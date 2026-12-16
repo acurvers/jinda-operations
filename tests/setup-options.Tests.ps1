@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de aparte PowerShell Store-verwijderkeuze en de MSI-afhankelijkheid - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de standaardkeuze en uitsluitende energiestap voor netstroom - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de WinRM-afhankelijkheid op de LTS-MSI zonder WinGet - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Controleer dat DS218-voorbereiding losstaat van de setupkeuzes - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -83,7 +84,7 @@ Describe 'Choices are collected once before unattended setup' {
     }
 
     It 'defaults to essential apps only and skips the individual player questions' {
-        foreach ($answer in @('', '', '', '', '', '', '', '', '', '', '', '', '')) { $script:answers.Enqueue($answer) }
+        foreach ($answer in @('', '', '', '', '', '', '', '', '', '', '', '', '', '')) { $script:answers.Enqueue($answer) }
         $options = Get-JindaSetupOptions
         $options.InstallEssentialApps | Should Be $true
         $options.CloseVSCodeForUpdate | Should Be $true
@@ -100,7 +101,8 @@ Describe 'Choices are collected once before unattended setup' {
         $options.LockChromeDownloads | Should Be $true
         $options.CheckWindowsUpdates | Should Be $false
         $options.KeepPcOnline | Should Be $false
-        $script:prompts.Count | Should Be 13
+        $options.RemoveStorePowerShell7 | Should Be $false
+        $script:prompts.Count | Should Be 14
         $script:prompts[0] | Should Be 'Install essential apps (TeamViewer, VS Code, Everything, Notepad++, Chrome, LastPass and Git Bash)? [Y/n/o]'
         $script:prompts[1] | Should Be 'Stop VS Code if needed for update? [Y/n/o]'
         $script:prompts[2] | Should Be 'Install optional apps? [y/N/o]'
@@ -114,6 +116,7 @@ Describe 'Choices are collected once before unattended setup' {
         $script:prompts[10] | Should Be 'Restrict Chrome downloads to the Downloads folder? [Y/n/o]'
         $script:prompts[11] | Should Be 'Check for Windows updates? [y/N/o]'
         $script:prompts[12] | Should Be 'Keep the PC awake on AC power? [y/N/o]'
+        $script:prompts[13] | Should Be 'Remove the PowerShell 7 Store app for all users after verifying the system-wide 7.6 LTS MSI? [y/N/o]'
         Assert-MockCalled Select-JindaLanAddress -Times 0 -Exactly -Scope It
     }
 
@@ -124,14 +127,14 @@ Describe 'Choices are collected once before unattended setup' {
         param($Answer, $Expected)
         Mock Test-JindaDiscordInstalled { $true }
         $script:answers.Enqueue($Answer)
-        $options = Get-JindaSetupOptions -InstallPowerShell7 No -InstallClamAV No -InstallApps No -InstallProjectionPlayers No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No
+        $options = Get-JindaSetupOptions -InstallPowerShell7 No -InstallClamAV No -InstallApps No -InstallProjectionPlayers No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No -RemoveStorePowerShell7 No
         $options.RemoveDiscord | Should Be $Expected
         $script:prompts.Count | Should Be 1
         $script:prompts[0] | Should Be 'Uninstall Discord? [y/N/o]'
     }
 
     It 'accepts independent yes/no choices and selects the LAN before returning' {
-        foreach ($answer in @('n', 'y', 'y', 'n', 'y', 'y', 'n', 'y', 'y', 'n', 'y', 'y')) { $script:answers.Enqueue($answer) }
+        foreach ($answer in @('n', 'y', 'y', 'n', 'y', 'y', 'n', 'y', 'y', 'n', 'y', 'y', 'n')) { $script:answers.Enqueue($answer) }
         $options = Get-JindaSetupOptions
         $options.InstallEssentialApps | Should Be $false
         $options.InstallOptionalApps | Should Be $true
@@ -159,9 +162,17 @@ Describe 'Choices are collected once before unattended setup' {
         Assert-MockCalled Select-JindaLanAddress -Times 0 -Exactly -Scope It
     }
 
+    It 'clears previous selections for Store removal only' {
+        $script:answers.Enqueue('o')
+        $options = Get-JindaSetupOptions -InstallApps Yes -CloseVSCodeForUpdate No -InstallPowerShell7 Yes -InstallClamAV No -InstallProjectionPlayers No -RemoteDesktop Yes -PowerShellRemoting Yes -OpenSSH Yes -RemoveBundledApps No -LockChromeDownloads Yes -CheckWindowsUpdates Yes -KeepPcOnline No
+        $options.OnlyStep | Should Be 'RemoveStorePowerShell7'
+        ($options.PSObject.Properties | Where-Object { $_.Value -is [bool] -and $_.Value }).Name | Should Be 'RemoveStorePowerShell7'
+        Assert-MockCalled Select-JindaLanAddress -Times 0 -Exactly -Scope It
+    }
+
     It 'offers two independent player choices even when both regular app groups are declined' {
         foreach ($answer in @('y', '', 'y')) { $script:answers.Enqueue($answer) }
-        $options = Get-JindaSetupOptions -InstallPowerShell7 No -InstallClamAV No -InstallApps No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No
+        $options = Get-JindaSetupOptions -InstallPowerShell7 No -InstallClamAV No -InstallApps No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No -RemoveStorePowerShell7 No
         $options.InstallYodeck | Should Be $false
         $options.InstallXibo | Should Be $true
         ($script:prompts -join ', ') | Should Be 'Install projection players? [y/N/o], Install Yodeck Player? [y/N/o], Install Xibo Player? [y/N/o]'
@@ -222,13 +233,13 @@ Describe 'Choices are collected once before unattended setup' {
     }
 
     It 'selects the LAN when SSH is the only remote access option' {
-        $options = Get-JindaSetupOptions -InstallPowerShell7 No -InstallClamAV No -InstallApps No -InstallProjectionPlayers No -RemoteDesktop No -PowerShellRemoting No -OpenSSH Yes -RemoveBundledApps No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No
+        $options = Get-JindaSetupOptions -InstallPowerShell7 No -InstallClamAV No -InstallApps No -InstallProjectionPlayers No -RemoteDesktop No -PowerShellRemoting No -OpenSSH Yes -RemoveBundledApps No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No -RemoveStorePowerShell7 No
         $options.LanIPAddress | Should Be '10.20.30.40'
         Assert-MockCalled Select-JindaLanAddress -Times 1 -Exactly -Scope It
     }
 
     It 'uses explicit parameter choices without prompts' {
-        $options = Get-JindaSetupOptions -InstallPowerShell7 Yes -InstallClamAV Yes -InstallEssentialApps No -InstallOptionalApps Yes -InstallProjectionPlayers Yes -InstallYodeck Yes -InstallXibo No -RemoteDesktop No -PowerShellRemoting Yes -OpenSSH Yes -RemoveBundledApps Yes -LockChromeDownloads Yes -CheckWindowsUpdates Yes -KeepPcOnline No -LanIPAddress '10.20.30.40'
+        $options = Get-JindaSetupOptions -InstallPowerShell7 Yes -InstallClamAV Yes -InstallEssentialApps No -InstallOptionalApps Yes -InstallProjectionPlayers Yes -InstallYodeck Yes -InstallXibo No -RemoteDesktop No -PowerShellRemoting Yes -OpenSSH Yes -RemoveBundledApps Yes -LockChromeDownloads Yes -CheckWindowsUpdates Yes -KeepPcOnline No -RemoveStorePowerShell7 No -LanIPAddress '10.20.30.40'
         $options.InstallEssentialApps | Should Be $false
         $options.InstallOptionalApps | Should Be $true
         $options.InstallYodeck | Should Be $true
@@ -245,11 +256,11 @@ Describe 'Choices are collected once before unattended setup' {
 
     It 'uses the legacy app choice for both groups unless a group is explicitly set' {
         Mock Test-JindaDesktopSession { $false }
-        $options = Get-JindaSetupOptions -InstallPowerShell7 No -InstallClamAV No -InstallApps Yes -InstallProjectionPlayers No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No
+        $options = Get-JindaSetupOptions -InstallPowerShell7 No -InstallClamAV No -InstallApps Yes -InstallProjectionPlayers No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No -RemoveStorePowerShell7 No
         $options.InstallEssentialApps | Should Be $true
         $options.CloseVSCodeForUpdate | Should Be $false
         $options.InstallOptionalApps | Should Be $true
-        $options = Get-JindaSetupOptions -InstallPowerShell7 No -InstallClamAV No -InstallApps No -InstallEssentialApps Yes -InstallProjectionPlayers No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No
+        $options = Get-JindaSetupOptions -InstallPowerShell7 No -InstallClamAV No -InstallApps No -InstallEssentialApps Yes -InstallProjectionPlayers No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No -RemoveStorePowerShell7 No
         $options.InstallEssentialApps | Should Be $true
         $options.InstallOptionalApps | Should Be $false
         Assert-MockCalled Read-Host -Times 0 -Exactly -Scope It
@@ -281,6 +292,16 @@ Describe 'Dependencies for an exclusive setup step' {
         $script:plan.PowerShellRemoting | Should Be $false
         $script:plan.InstallWinRMPowerShell7 | Should Be $false
         Assert-MockCalled Read-Host -Times 1 -Exactly -Scope It
+        Assert-MockCalled Test-JindaWinGetRegistrationNeeded -Times 0 -Exactly -Scope It
+    }
+
+    It 'offers only the LTS prerequisite for an exclusive Store removal' {
+        $plan = [pscustomobject]@{ OnlyStep = 'RemoveStorePowerShell7'; RemoveStorePowerShell7 = $true }
+        Mock Read-Host { 'y' }
+        Resolve-JindaSetupDependencies -Options $plan -AllowOnly
+        $plan.InstallWinRMPowerShell7 | Should Be $true
+        $plan.RemoveStorePowerShell7 | Should Be $true
+        Assert-MockCalled Read-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Prompt -eq 'Install the system-wide PowerShell 7.6 LTS MSI required for Store app removal? [y/N]' }
         Assert-MockCalled Test-JindaWinGetRegistrationNeeded -Times 0 -Exactly -Scope It
     }
 

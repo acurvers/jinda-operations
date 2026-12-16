@@ -61,6 +61,12 @@ hun eigen taalinstelling.
 | Restrict Chrome downloads to the Downloads folder? | Ja | Slaat de Chrome-downloadpolicy over |
 | Check for Windows updates? | Nee | Slaat het zoeken naar updates over |
 | Keep the PC awake on AC power? | Nee | Behoudt de energie-instellingen |
+| Remove the PowerShell 7 Store app for all users after verifying the system-wide 7.6 LTS MSI? | Nee | Laat de Store-app staan |
+
+De Store-verwijderstap verifieert dat de systeembrede PowerShell 7.6 LTS start.
+Als de MSI nog ontbreekt, vraagt setup of die eerst mag worden geïnstalleerd.
+Bij een benodigde herstart voer je de verwijderstap daarna opnieuw uit.
+Start setup vanuit Windows PowerShell en sluit zo nodig geopende PowerShell-vensters uit de Store.
 
 Kies **Y** om in het actieve energiebeheerschema automatisch slapen door inactiviteit
 op netstroom uit te schakelen, ook na Wake-on-LAN. De timer voor sluimerstand op
@@ -99,7 +105,8 @@ de stap overslaan.
 
 Voor vooraf ingevulde keuzes kun je `-InstallEssentialApps Yes|No`, `-InstallOptionalApps Yes|No`,
 `-InstallPowerShell7 Yes|No`, `-RemoteDesktop Yes|No`, `-PowerShellRemoting Yes|No`, `-OpenSSH Yes|No`,
-`-RemoveBundledApps Yes|No`, `-RemoveDiscord Yes|No`, `-LockChromeDownloads Yes|No` en `-KeepPcOnline Yes|No`
+`-RemoveBundledApps Yes|No`, `-RemoveDiscord Yes|No`, `-LockChromeDownloads Yes|No`,
+`-KeepPcOnline Yes|No` en `-RemoveStorePowerShell7 Yes|No`
 aan init meegeven. Het bestaande `-InstallApps Yes|No`
 vult de keuze voor beide groepen in. Een expliciete keuze per groep heeft voorrang.
 Gebruik `-InstallProjectionPlayers No` om de playervragen over te slaan. Met

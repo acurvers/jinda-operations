@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Bied verwijdering van PowerShell 7 uit de Store aan na controle van de systeembrede LTS-MSI - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Gebruik vooraf geplaatste uploadgegevens zonder prompt en controleer de HTTPS-route vóór Tailscale-aanmelding - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Bied uitschakelen van automatisch slapen op netstroom aan als Y/N/O-stap - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Selecteer voor WinRM het geregistreerde MSI-pakket van PowerShell 7.6 LTS en deel de voortgangsweergave - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -87,6 +88,8 @@ Ask (default), Yes or No. Offers to remove Discord if installed. The question de
 Ask (default), Yes or No. Sets the mandatory Chrome Downloads folder. The question defaults to Yes.
 .PARAMETER CheckWindowsUpdates
 Ask (default), Yes or No. Searches for available Windows updates. The question defaults to No.
+.PARAMETER RemoveStorePowerShell7
+Ask (default), Yes or No. Removes the stable Store app for all users after the system-wide PowerShell 7.6 LTS MSI passes a startup check.
 .PARAMETER KeepPcOnline
 Ask (default), Yes or No. Prevents the PC from sleeping due to inactivity on AC power. The question defaults to No.
 .PARAMETER WindowsHelloPin
@@ -131,6 +134,7 @@ param(
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallClamAV = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$LockChromeDownloads = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$CheckWindowsUpdates = 'Ask',
+    [ValidateSet('Ask', 'Yes', 'No')][string]$RemoveStorePowerShell7 = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$KeepPcOnline = 'Ask'
 )
 
@@ -1159,7 +1163,7 @@ function Get-JindaSetupOptions {
         [string]$InstallProjectionPlayers = 'Ask', [string]$InstallYodeck = 'Ask', [string]$InstallXibo = 'Ask',
         [string]$InstallClamAV = 'Ask', [string]$LockChromeDownloads = 'Ask', [string]$CheckWindowsUpdates = 'Ask',
         [switch]$IncludeStartup, [string]$DisableRecommendationsAndOffers = 'Ask',
-        [string]$WindowsHelloPin = 'Ask', [string]$KeepPcOnline = 'Ask'
+        [string]$WindowsHelloPin = 'Ask', [string]$KeepPcOnline = 'Ask', [string]$RemoveStorePowerShell7 = 'Ask'
     )
     $options = [pscustomobject]@{
         OnlyStep = ''; DisableRecommendationsAndOffers = $false
@@ -1169,6 +1173,7 @@ function Get-JindaSetupOptions {
         RemoteDesktop = $false; PowerShellRemoting = $false; OpenSSH = $false; RemoveBundledApps = $false
         RemoveDiscord = $false; LockChromeDownloads = $false; CheckWindowsUpdates = $false; KeepPcOnline = $false
         OpenWin11Debloat = $false; InstallWinRMPowerShell7 = $false
+        RemoveStorePowerShell7 = $false
         RegisterWinGet = $false; LanIPAddress = ''; LanInterfaceAlias = ''; LanPrefixLength = $null
     }
     Write-Host 'Choose the setup options. Use O to run only the current step.'
@@ -1212,6 +1217,7 @@ function Get-JindaSetupOptions {
     Read-JindaSetupChoice $options LockChromeDownloads 'Restrict Chrome downloads to the Downloads folder?' -Choice $LockChromeDownloads -Default $true
     Read-JindaSetupChoice $options CheckWindowsUpdates 'Check for Windows updates?' -Choice $CheckWindowsUpdates
     Read-JindaSetupChoice $options KeepPcOnline 'Keep the PC awake on AC power?' -Choice $KeepPcOnline
+    Read-JindaSetupChoice $options RemoveStorePowerShell7 'Remove the PowerShell 7 Store app for all users after verifying the system-wide 7.6 LTS MSI?' -Choice $RemoveStorePowerShell7
     if ($IncludeStartup -and -not $options.OnlyStep) {
         if (-not $options.OnlyStep -and (Test-JindaDesktopSession)) {
             Read-JindaSetupChoice $options OpenWin11Debloat 'Open the interactive Win11Debloat tool in a separate window?'
@@ -1268,20 +1274,48 @@ function Install-JindaWinRMPowerShell7 {
     }
 }
 
+function Uninstall-JindaStorePowerShell7 {
+    $runtime = Get-JindaWinRMPowerShellRuntime
+    if (-not $runtime) { throw 'The system-wide PowerShell 7.6 LTS MSI is required before Store app removal.' }
+    $PSNativeCommandUseErrorActionPreference = $false
+    & $runtime.Path -NoLogo -NoProfile -NonInteractive -Command 'if ($PSVersionTable.PSVersion.Major -ne 7 -or $PSVersionTable.PSVersion.Minor -ne 6) { exit 1 }; $PSVersionTable.PSVersion.ToString()' | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'The system-wide PowerShell 7.6 LTS executable did not start successfully.' }
+
+    $packages = @(Get-AppxPackage -AllUsers -Name 'Microsoft.PowerShell' -PackageTypeFilter Bundle,Main -ErrorAction Stop)
+    foreach ($version in ($packages | Group-Object Version)) {
+        $parents = @($version.Group | Where-Object IsBundle)
+        if (-not $parents) { $parents = $version.Group }
+        foreach ($package in $parents) {
+            try { Remove-AppxPackage -AllUsers -Package $package.PackageFullName -ErrorAction Stop }
+            catch { throw "Store PowerShell removal failed. Close any open Store PowerShell windows and retry from Windows PowerShell. $($_.Exception.Message)" }
+        }
+    }
+    if (Get-AppxPackage -AllUsers -Name 'Microsoft.PowerShell' -ErrorAction Stop) {
+        throw 'PowerShell 7 from the Store is still registered after removal.'
+    }
+    Write-Host 'The PowerShell 7 Store app is absent.'
+}
+
 function Resolve-JindaSetupDependencies {
     param($Options, [string]$RegisterWinGet = 'Ask', [switch]$AllowOnly)
 
     $Options | Add-Member -NotePropertyName InstallWinRMPowerShell7 -NotePropertyValue $false -Force
     $Options | Add-Member -NotePropertyName RegisterWinGet -NotePropertyValue $false -Force
-    if ($Options.PowerShellRemoting -and -not (Test-JindaSystemPowerShell7)) {
+    if ($Options.RemoveStorePowerShell7 -and $Options.InstallPowerShell7) {
+        Write-Warning 'Skipping the Store PowerShell 7 installation because Store app removal was selected.'
+        $Options.InstallPowerShell7 = $false
+    }
+    if (($Options.PowerShellRemoting -or $Options.RemoveStorePowerShell7) -and -not (Test-JindaSystemPowerShell7)) {
+        $purpose = if ($Options.RemoveStorePowerShell7) { 'Store app removal' } else { 'WinRM' }
         if (Test-JindaInteractiveConsole) {
-            $answer = Read-JindaYesNo -Prompt 'Install the system-wide PowerShell 7.6 LTS MSI required for WinRM?' -AllowOnly:($AllowOnly -and -not $Options.OnlyStep)
+            $answer = Read-JindaYesNo -Prompt "Install the system-wide PowerShell 7.6 LTS MSI required for ${purpose}?" -AllowOnly:($AllowOnly -and -not $Options.OnlyStep)
             if ('Only' -eq $answer) { Set-JindaOnlyStep -Options $Options -Step InstallWinRMPowerShell7 }
             else { $Options.InstallWinRMPowerShell7 = [bool]$answer }
         }
         if (-not $Options.InstallWinRMPowerShell7) {
-            Write-Warning 'WinRM skipped because the system-wide PowerShell 7.6 LTS MSI is unavailable and its installation was not selected.'
-            $Options.PowerShellRemoting = $false
+            Write-Warning "$purpose skipped because the system-wide PowerShell 7.6 LTS MSI installation was not selected."
+            if ($Options.PowerShellRemoting) { $Options.PowerShellRemoting = $false }
+            if ($Options.RemoveStorePowerShell7) { $Options.RemoveStorePowerShell7 = $false }
         }
     }
 
@@ -1434,6 +1468,7 @@ function Invoke-JindaInitialization {
         [ValidateSet('Ask', 'Yes', 'No')][string]$LockChromeDownloads = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$CheckWindowsUpdates = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$KeepPcOnline = 'Ask',
+        [ValidateSet('Ask', 'Yes', 'No')][string]$RemoveStorePowerShell7 = 'Ask',
         $SetupOptions
     )
 
@@ -1463,6 +1498,7 @@ function Invoke-JindaInitialization {
             LockChromeDownloads = $LockChromeDownloads
             CheckWindowsUpdates = $CheckWindowsUpdates
             KeepPcOnline = $KeepPcOnline
+            RemoveStorePowerShell7 = $RemoveStorePowerShell7
             LanIPAddress = $LanIPAddress
         }
         $options = Get-JindaSetupOptions @choices
@@ -1482,7 +1518,7 @@ function Invoke-JindaInitialization {
     $configureWindows = -not $onlyStep -or $options.RemoteDesktop -or $options.PowerShellRemoting -or
         $options.RemoveBundledApps -or $options.LockChromeDownloads -or $options.KeepPcOnline
     if ($onlyStep -and -not ($installSoftwareSelected -or $configureWindows -or $installWinRMPowerShell7 -or
-        $registerExistingWinGet -or $openWin11Debloat -or $options.RemoveDiscord -or $options.CheckWindowsUpdates)) {
+        $registerExistingWinGet -or $openWin11Debloat -or $options.RemoveDiscord -or $options.CheckWindowsUpdates -or $options.RemoveStorePowerShell7)) {
         Write-Host 'The selected step was skipped.'
         return 0
     }
@@ -1492,11 +1528,12 @@ function Invoke-JindaInitialization {
         'Stop VS Code if needed for update' = $options.CloseVSCodeForUpdate
         'Install optional apps' = $options.InstallOptionalApps
         'Install or update PowerShell 7' = $options.InstallPowerShell7
+        'Remove the PowerShell 7 Store app for all users' = $options.RemoveStorePowerShell7
         'Install Yodeck Player' = $options.InstallYodeck
         'Install Xibo Player' = $options.InstallXibo
         'Install ClamAV for on-demand scans' = $options.InstallClamAV
         'Enable Remote Desktop (RDP)' = $options.RemoteDesktop
-        'Install system-wide PowerShell 7.6 LTS for WinRM' = $installWinRMPowerShell7
+        'Install system-wide PowerShell 7.6 LTS' = $installWinRMPowerShell7
         'Enable PowerShell remoting (WinRM)' = $options.PowerShellRemoting
         'Install OpenSSH' = $options.OpenSSH
         'Uninstall unwanted apps' = $options.RemoveBundledApps
@@ -1550,8 +1587,8 @@ function Invoke-JindaInitialization {
     $setupTimer = [Diagnostics.Stopwatch]::StartNew()
     $winrmPowerShellCode = 0
     if ($installWinRMPowerShell7) {
-        Write-JindaProgress 'Jinda setup: prepare the WinRM runtime' $setupTimer
-        Write-Host '[START] Install system-wide PowerShell 7.6 LTS for WinRM'
+        Write-JindaProgress 'Jinda setup: prepare system-wide PowerShell 7.6 LTS' $setupTimer
+        Write-Host '[START] Install system-wide PowerShell 7.6 LTS'
         try {
             $winrmPowerShellCode = Install-JindaWinRMPowerShell7
             if ($options.PowerShellRemoting -and ($winrmPowerShellCode -eq 3010 -or -not (Test-JindaSystemPowerShell7))) {
@@ -1560,9 +1597,13 @@ function Invoke-JindaInitialization {
             }
         }
         catch {
-            if ($onlyStep -eq 'InstallWinRMPowerShell7') { throw }
+            if ($onlyStep -in @('InstallWinRMPowerShell7', 'RemoveStorePowerShell7')) { throw }
             Write-Warning "WinRM skipped because PowerShell 7.6 LTS installation failed: $($_.Exception.Message)"
             $options.PowerShellRemoting = $false
+            if ($options.RemoveStorePowerShell7) {
+                Write-Warning 'Store PowerShell removal skipped because the LTS MSI installation failed.'
+                $options.RemoveStorePowerShell7 = $false
+            }
         }
     }
 
@@ -1632,6 +1673,14 @@ function Invoke-JindaInitialization {
         Invoke-JindaStep 'Open Win11Debloat in a separate window' { Start-JindaWin11Debloat }
     }
 
+    if ($options.RemoveStorePowerShell7) {
+        if ($winrmPowerShellCode -eq 3010) {
+            Write-Warning 'Store PowerShell removal skipped. Restart Windows and repeat this step to verify the LTS MSI.'
+        } else {
+            Invoke-JindaStep 'Remove the PowerShell 7 Store app' { Uninstall-JindaStorePowerShell7 }
+        }
+    }
+
     Write-Host ''
     if (-not $onlyStep -or $options.CheckWindowsUpdates) {
         $updateStep = if ($options.CheckWindowsUpdates) { 'Check Windows Update' } else { 'Read Windows Update status' }
@@ -1653,7 +1702,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.13.1 | Last modified: 2026-12-16 19:54:10 +01:00'
+    $build = 'Jinda init 1.14.0 | Last modified: 2026-12-16 21:07:23 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false
@@ -1747,7 +1796,7 @@ if ($MyInvocation.InvocationName -ne '.') {
                 if ($forwardStartupLog) { $scriptArguments += @('-StartupLogPath', $startupLog) }
                 if ($RepairWinGet -and -not $options.OnlyStep) { $scriptArguments += '-RepairWinGet' }
                 if ($SshPublicKey -and (-not $options.OnlyStep -or $options.OpenSSH)) { $scriptArguments += @('-SshPublicKey', $SshPublicKey) }
-                $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -Work {
+                $exitCode = Invoke-JindaManagedScript -ScriptPath $PSCommandPath -ScriptArguments $scriptArguments -RuntimeReady:$RuntimeReady -WindowsPowerShell:([bool]$options.RemoveStorePowerShell7) -Work {
                     Write-Host $build
                     try {
                         Invoke-JindaInitialization -Keyboard $Keyboard -RepairWinGet:$RepairWinGet -SshPublicKey $SshPublicKey -WindowsHelloStatus $WindowsHelloStatus -SetupOptions $options
