@@ -3,6 +3,7 @@
 # Laatste wijziging: 2026-12-16
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de DISM-uitwijkroute, gedeeltelijke installatie en herstartmelding - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de consolemelding op de falende OpenSSH-capabilitycheck - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-15 - Test het WireGuard-subnet in Heesch en Oss en LAN-toegang elders - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-11-26 - Codex (AI): PowerShell via OpenSSH - Onderzoek WiFi- en routerproblemen - codex://threads/01a1b634-cd12-7cb3-b767-b3fee1874916
@@ -19,6 +20,26 @@ Describe 'PowerShell SSH subsystem configuration' {
     }
 }
 
+function Invoke-JindaTestDism {
+    $script:sshDismCalls.Add(($args -join ' '))
+    $global:LASTEXITCODE = $script:sshDismExitCode
+    if ($global:LASTEXITCODE -ne 0) { return 'Error: the requested operation failed.' }
+
+    $capabilityName = ($args | Where-Object { $_ -like '/CapabilityName:*' }) -replace '^/CapabilityName:'
+    if ($args -contains '/Add-Capability') {
+        if ($script:sshDismRestart) {
+            $script:sshStates[$capabilityName] = 'InstallPending'
+            $global:LASTEXITCODE = 3010
+        } else {
+            $script:sshStates[$capabilityName] = 'Installed'
+        }
+        return 'The operation completed successfully.'
+    }
+
+    $state = $script:sshStates[$capabilityName] -creplace '(?<=[a-z])(?=[A-Z])', ' '
+    "State : $state"
+}
+
 Describe 'Windows OpenSSH installation and local subnet access' {
     BeforeEach {
         $script:sshStates = @{
@@ -27,6 +48,9 @@ Describe 'Windows OpenSSH installation and local subnet access' {
         }
         $script:sshStatus = 'Stopped'
         $script:sshEvents = New-Object 'System.Collections.Generic.List[string]'
+        $script:sshDismCalls = New-Object 'System.Collections.Generic.List[string]'
+        $script:sshDismExitCode = 0
+        $script:sshDismRestart = $false
         $script:sshAddresses = @(
             [pscustomobject]@{ IPAddress = '192.168.50.40'; PrefixLength = 27; InterfaceAlias = 'Ethernet'; AddressState = 'Preferred' }
         )
@@ -42,6 +66,8 @@ Describe 'Windows OpenSSH installation and local subnet access' {
             $script:sshStates[$Name] = 'Installed'
             [pscustomobject]@{ RestartNeeded = $false }
         }
+        Mock Join-Path { 'Invoke-JindaTestDism' } -ParameterFilter { $ChildPath -like '*\dism.exe' }
+        Mock Test-Path { $true } -ParameterFilter { $LiteralPath -eq 'Invoke-JindaTestDism' }
         Mock Get-NetFirewallRule { [pscustomobject]@{ Name = 'OpenSSH-Server-In-TCP' } }
         Mock Get-NetFirewallRule { $script:sshRule } -ParameterFilter { $PolicyStore -eq 'ActiveStore' }
         Mock Get-NetFirewallAddressFilter {
@@ -90,17 +116,51 @@ Describe 'Windows OpenSSH installation and local subnet access' {
         }
     }
 
-    It 'names the exact capability query that failed and stops before installing or starting SSH' {
+    It 'recovers from the Dutch class registration error and installs both features through DISM' {
         Mock Write-Host {}
         Mock Get-WindowsCapability { throw 'Klasse is niet geregistreerd' }
-        { Install-JindaOpenSSH } | Should Throw 'Klasse is niet geregistreerd'
+        Install-JindaOpenSSH | Should Be $false
         Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter {
             $Object -eq '[START] OpenSSH: Get-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0'
         }
-        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter {
-            $Object -eq '[FAILED] OpenSSH: Get-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0: Klasse is niet geregistreerd'
+        Assert-MockCalled Write-Warning -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Message -like '*OpenSSH.Client*Klasse is niet geregistreerd*Retrying with Windows dism.exe*'
         }
+        ($script:sshDismCalls -join ' ') | Should Match '/Online /English /NoRestart /Add-Capability /CapabilityName:OpenSSH\.Client~~~~0\.0\.1\.0'
+        ($script:sshDismCalls -join ' ') | Should Match '/Online /English /NoRestart /Add-Capability /CapabilityName:OpenSSH\.Server~~~~0\.0\.1\.0'
+        $script:sshDismCalls.Count | Should Be 6
+        ($script:sshEvents -join ',') | Should Be 'firewall,start'
+        Assert-MockCalled Get-WindowsCapability -Times 1 -Exactly -Scope It
         Assert-MockCalled Add-WindowsCapability -Times 0 -Exactly -Scope It
+    }
+
+    It 'recognizes a wrapped HRESULT and rechecks the feature before repeating a failed write' {
+        Mock Add-WindowsCapability {
+            $script:sshStates[$Name] = 'Installed'
+            $failure = [Runtime.InteropServices.COMException]::new('Localized message', 0x80040154)
+            throw [InvalidOperationException]::new('Operation failed', $failure)
+        }
+        Install-JindaOpenSSH | Should Be $false
+        ($script:sshDismCalls -join ' ') | Should Not Match '/Add-Capability /CapabilityName:OpenSSH\.Client'
+        ($script:sshDismCalls -join ' ') | Should Match '/Add-Capability /CapabilityName:OpenSSH\.Server'
+        Assert-MockCalled Add-WindowsCapability -Times 1 -Exactly -Scope It
+        Assert-MockCalled Start-Service -Times 1 -Exactly -Scope It
+    }
+
+    It 'propagates DISM exit code 3010 and delays sshd activation' {
+        Mock Get-WindowsCapability { throw 'Class not registered' }
+        $script:sshDismRestart = $true
+        Install-JindaOpenSSH | Should Be $true
+        Assert-MockCalled Set-NetFirewallRule -Times 1 -Exactly -Scope It
+        Assert-MockCalled Start-Service -Times 0 -Exactly -Scope It
+    }
+
+    It 'reports the DISM error when Windows cannot query the capability through either route' {
+        Mock Get-WindowsCapability { throw 'Class not registered' }
+        $script:sshDismExitCode = 87
+        { Install-JindaOpenSSH } | Should Throw 'dism.exe /Get-CapabilityInfo failed'
+        $script:sshDismCalls.Count | Should Be 1
+        Assert-MockCalled Set-NetFirewallRule -Times 0 -Exactly -Scope It
         Assert-MockCalled Start-Service -Times 0 -Exactly -Scope It
     }
 
@@ -205,6 +265,7 @@ Describe 'Windows OpenSSH installation and local subnet access' {
     It 'stops on an installation error without opening the firewall or starting services' {
         Mock Add-WindowsCapability { throw 'Windows Update capability download failed' }
         { Install-JindaOpenSSH } | Should Throw 'capability download failed'
+        $script:sshDismCalls.Count | Should Be 0
         Assert-MockCalled Set-NetFirewallRule -Times 0 -Exactly -Scope It
         Assert-MockCalled Start-Service -Times 0 -Exactly -Scope It
     }

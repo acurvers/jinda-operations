@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Publiceer OpenSSH-herstel via ingebouwde DISM bij een registratiefout - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Benoem de scriptuitvoering en de actieve stap in console en log - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Toon achteraf de RDP-, SSH- en WinRM-status en de beheerde inkomende regels - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Lees de NAS-uploadreferentie uit beveiligde apparaatopslag zonder setupvraag - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -1411,7 +1412,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.10.0 | Last modified: 2026-12-16 16:13:00 +01:00'
+    $build = 'Jinda init 1.10.1 | Last modified: 2026-12-16 16:17:40 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $options = $null

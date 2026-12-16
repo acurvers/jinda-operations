@@ -4,6 +4,7 @@
 # Laatste wijziging: 2026-12-16
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Laat DISM.exe de OpenSSH-capabilities overnemen bij een PowerShell-registratiefout - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Benoem de scriptuitvoering en de actieve stap in console en log - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Beperk softwarewijzigingen tot de gekozen stap in init.ps1 - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-15 - Sta het WireGuard-subnet toe voor salon-SSH en maak PowerShell 7 optioneel - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -669,6 +670,63 @@ function Enable-JindaSshPowerShell {
     }
 }
 
+function Invoke-JindaDismOpenSSHCapability {
+    param([string]$Name, [switch]$Add)
+
+    $systemDirectory = if ([Environment]::Is64BitProcess) { 'System32' } else { 'Sysnative' }
+    $dism = Join-Path $env:WINDIR "$systemDirectory\dism.exe"
+    if (-not (Test-Path -LiteralPath $dism -PathType Leaf)) { throw "Windows DISM executable is missing: $dism" }
+    $operation = if ($Add) { '/Add-Capability' } else { '/Get-CapabilityInfo' }
+    $arguments = @('/Online', '/English', '/NoRestart', $operation, "/CapabilityName:$Name")
+    Write-Host "[START] OpenSSH: dism.exe $($arguments -join ' ')"
+
+    $PSNativeCommandUseErrorActionPreference = $false
+    $ErrorActionPreference = 'Continue'
+    $global:LASTEXITCODE = $null
+    $output = @(& $dism @arguments 2>&1)
+    $code = $global:LASTEXITCODE
+    if ($code -ne 0 -and -not ($Add -and $code -eq 3010)) {
+        $output | Out-Host
+        throw "OpenSSH: dism.exe $operation failed for $Name (exit code $code). See %WINDIR%\Logs\DISM\dism.log."
+    }
+    if ($Add) { return [pscustomobject]@{ RestartNeeded = $code -eq 3010 } }
+    if (($output -join "`n") -notmatch '(?im)^[ \t]*State[ \t]*:[ \t]*(\S[^\r\n]*)') {
+        $output | Out-Host
+        throw "OpenSSH: dism.exe did not report the state of $Name."
+    }
+    return [pscustomobject]@{ State = $Matches[1] -replace '\s', '' }
+}
+
+function Invoke-JindaOpenSSHCapability {
+    param([string]$Name, [ref]$UseDism, [switch]$Add)
+
+    if (-not $UseDism.Value) {
+        $command = if ($Add) { 'Add-WindowsCapability' } else { 'Get-WindowsCapability' }
+        Write-Host "[START] OpenSSH: $command -Online -Name $Name"
+        try { return & $command -Online -Name $Name -ErrorAction Stop }
+        catch {
+            $exception = $_.Exception
+            while ($exception -and $exception.HResult -ne 0x80040154) { $exception = $exception.InnerException }
+            if (-not $exception -and $_.Exception.Message -notmatch '80040154|REGDB_E_CLASSNOTREG|class not registered|klasse is niet geregistreerd') {
+                Write-Host "[FAILED] OpenSSH: $command -Online -Name ${Name}: $($_.Exception.Message)" -ForegroundColor Red
+                throw
+            }
+            Write-Warning "OpenSSH: $command failed for $Name ($($_.Exception.Message)). Retrying with Windows dism.exe."
+            $UseDism.Value = $true
+        }
+
+        if ($Add) {
+            # Check for a partial install before retrying a failed write.
+            $state = (Invoke-JindaDismOpenSSHCapability -Name $Name).State
+            if ($state -eq 'Installed') { return [pscustomobject]@{ RestartNeeded = $false } }
+            if ($state -eq 'InstallPending') { return [pscustomobject]@{ RestartNeeded = $true } }
+            if ($state -ne 'NotPresent') { throw "OpenSSH: $Name cannot be retried in state $state." }
+        }
+    }
+
+    Invoke-JindaDismOpenSSHCapability -Name $Name -Add:$Add
+}
+
 function Install-JindaOpenSSH {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param([string]$LanIPAddress, [string]$SshPublicKey)
@@ -681,10 +739,9 @@ function Install-JindaOpenSSH {
         Get-JindaOpenSSHLan -Address $LanIPAddress
     }
     $restartNeeded = $false
+    $useDism = $false
     foreach ($name in @('OpenSSH.Client~~~~0.0.1.0', 'OpenSSH.Server~~~~0.0.1.0')) {
-        $capability = Invoke-JindaStep "OpenSSH: Get-WindowsCapability -Online -Name $name" {
-            Get-WindowsCapability -Online -Name $name -ErrorAction Stop
-        }
+        $capability = Invoke-JindaOpenSSHCapability -Name $name -UseDism ([ref]$useDism)
         if (-not $capability) { throw "Windows does not offer the required capability: $name" }
         if ($capability.State -eq 'Installed') {
             Write-Host "$name is already installed."
@@ -694,13 +751,9 @@ function Install-JindaOpenSSH {
             throw "$name has state $($capability.State). Complete any pending Windows servicing or restart, then run setup again."
         }
         # Add-WindowsCapability reports RestartNeeded; it has no -NoRestart switch.
-        $result = Invoke-JindaStep "OpenSSH: Add-WindowsCapability -Online -Name $name" {
-            Add-WindowsCapability -Online -Name $name -ErrorAction Stop
-        }
+        $result = Invoke-JindaOpenSSHCapability -Name $name -UseDism ([ref]$useDism) -Add
         if ($result.RestartNeeded) { $restartNeeded = $true }
-        $installed = Invoke-JindaStep "OpenSSH: verify $name with Get-WindowsCapability" {
-            Get-WindowsCapability -Online -Name $name -ErrorAction Stop
-        }
+        $installed = Invoke-JindaOpenSSHCapability -Name $name -UseDism ([ref]$useDism)
         if (-not $result.RestartNeeded -and $installed.State -ne 'Installed') {
             throw "$name was not installed successfully (state: $($installed.State))."
         }
