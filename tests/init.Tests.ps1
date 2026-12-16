@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Test de eenmalige NAS-referentie en de optionele Tailscale-installatie - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de HTTPS-logroute en het aparte Win11Debloat-proces - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de beveiligde HTTPS-logupload - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de export van setup-logs - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -202,6 +203,8 @@ Describe 'Initialization orchestrates the two existing scripts' {
         Mock Repair-JindaWinGet { $script:initEvents.Add('repair') }
         Mock Test-JindaSystemPowerShell7 { $true }
         Mock Test-JindaDesktopSession { $false }
+        Mock Test-JindaInteractiveConsole { $false }
+        Mock Initialize-JindaUploadTailscale { $script:initEvents.Add('tailscale'); 0 }
         Mock Start-JindaWin11Debloat { $script:initEvents.Add('debloat') }
         Mock Test-JindaWinGetRegistrationNeeded { $false }
         Mock Register-JindaExistingWinGet { $script:initEvents.Add('register') }
@@ -228,6 +231,7 @@ Describe 'Initialization orchestrates the two existing scripts' {
         Assert-MockCalled Write-Host -Times 0 -Exactly -Scope It -ParameterFilter { $Object -like '*Restart Windows*' }
         Assert-MockCalled Uninstall-JindaDiscord -Times 0 -Exactly -Scope It
         Assert-MockCalled Start-JindaWin11Debloat -Times 0 -Exactly -Scope It
+        Assert-MockCalled Initialize-JindaUploadTailscale -Times 0 -Exactly -Scope It
         Assert-MockCalled Write-JindaWindowsVersion -Times 1 -Exactly -Scope It -ParameterFilter { -not $IncludeSupport }
         Assert-MockCalled Write-JindaWindowsVersion -Times 1 -Exactly -Scope It -ParameterFilter { $IncludeSupport }
         Assert-MockCalled Write-JindaWindowsUpdateStatus -Times 1 -Exactly -Scope It -ParameterFilter { -not $CheckForUpdates }
@@ -416,6 +420,39 @@ Describe 'Initialization orchestrates the two existing scripts' {
         $script:initLaunches.Count | Should Be 1
     }
 
+    It 'offers Tailscale independently from the app choices and configures it before Windows' -TestCases @(
+        @{ Answer = $true }
+        @{ Answer = $false }
+    ) {
+        param($Answer)
+        Mock Test-JindaInteractiveConsole { $true }
+        Mock Get-JindaSetupOptions { [pscustomobject]@{} }
+        Mock Read-JindaYesNo { $Answer } -ParameterFilter { $Prompt -like '*Tailscale*' }
+        Invoke-JindaInitialization | Should Be 0
+        Assert-MockCalled Read-JindaYesNo -Times 1 -Exactly -Scope It -ParameterFilter { $Prompt -like '*Tailscale*' -and -not $Default }
+        $stages = @($script:initEvents | Where-Object { $_ -like 'run:*' -or $_ -eq 'tailscale' })
+        if ($Answer) {
+            $stages.Count | Should Be 2
+            $stages[0] | Should Be 'tailscale'
+        } else {
+            $stages.Count | Should Be 1
+        }
+        $stages[-1] | Should Match 'set-windows-english\.ps1$'
+    }
+
+    It 'continues Windows setup when Tailscale setup fails' {
+        Mock Initialize-JindaUploadTailscale { throw 'Simulated Tailscale failure' }
+        Mock Write-Warning {}
+        Invoke-JindaInitialization -InstallTailscale Yes | Should Be 0
+        Assert-MockCalled Write-Warning -Times 1 -Exactly -Scope It -ParameterFilter { $Message -like '*Simulated Tailscale failure*' }
+        $script:initLaunches[-1].Path | Should Match 'set-windows-english\.ps1$'
+    }
+
+    It 'keeps the restart request from the Tailscale installer' {
+        Mock Initialize-JindaUploadTailscale { 3010 }
+        Invoke-JindaInitialization -InstallTailscale Yes | Should Be 3010
+    }
+
     It 'honors the desktop choice and opens Win11Debloat between app installation and Windows configuration' -TestCases @(
         @{ Answer = $true }
         @{ Answer = $false }
@@ -506,6 +543,7 @@ Describe 'Initialization orchestrates the two existing scripts' {
         Invoke-JindaInitialization -RepairWinGet -WhatIf | Should Be 0
         Assert-MockCalled New-Item -Times 0 -Exactly -Scope It
         Assert-MockCalled Invoke-WebRequest -Times 0 -Exactly -Scope It
+        Assert-MockCalled Initialize-JindaUploadTailscale -Times 0 -Exactly -Scope It
         Assert-MockCalled Invoke-JindaChildProcess -Times 0 -Exactly -Scope It
         Assert-MockCalled Repair-JindaWinGet -Times 0 -Exactly -Scope It
         Assert-MockCalled Get-JindaSetupOptions -Times 0 -Exactly -Scope It
@@ -632,6 +670,7 @@ Describe 'Initialization entry point forwards the repair switch' {
         Mock Start-Transcript {}
         Mock Stop-Transcript {}
         Mock Publish-JindaSetupLog {}
+        Mock Initialize-JindaUploadCredential {}
         $DisableRecommendationsAndOffers = 'No'
         Mock Disable-JindaRecommendationsAndOffers {}
         $script:discordInstalledForEntryTest = $false
@@ -639,6 +678,30 @@ Describe 'Initialization entry point forwards the repair switch' {
         Mock Test-JindaDiscordInstalled { $script:discordInstalledForEntryTest }
         Mock Invoke-JindaInitialization { 0 }
         Mock Invoke-JindaWindowsHelloPinSetup {}
+    }
+
+    It 'offers credential setup before the transcript and elevation and forwards the Tailscale choice' {
+        Mock Test-JindaAdministrator { $false }
+        $script:credentialSetupFinished = $false
+        Mock Initialize-JindaUploadCredential { $script:credentialSetupFinished = $true }
+        Mock Start-Transcript { if (-not $script:credentialSetupFinished) { throw 'Transcript started before credential setup' } }
+        Mock Invoke-JindaChildProcess { if (-not $script:credentialSetupFinished) { throw 'Elevation started before credential setup' }; 0 }
+        $InstallTailscale = 'Yes'
+        & $script:initEntry
+        Assert-MockCalled Initialize-JindaUploadCredential -Times 1 -Exactly -Scope It
+        Assert-MockCalled Invoke-JindaChildProcess -Times 1 -Exactly -Scope It -ParameterFilter {
+            ($ScriptArguments -join ' ') -match '-InstallTailscale Yes' -and
+            $ScriptArguments -contains '-RuntimeReady'
+        }
+    }
+
+    It 'skips credential setup on relaunch and in WhatIf mode' {
+        $RuntimeReady = $true
+        & $script:initEntry
+        $RuntimeReady = $false
+        $WhatIfPreference = $true
+        & $script:initEntry
+        Assert-MockCalled Initialize-JindaUploadCredential -Times 0 -Exactly -Scope It
     }
 
     It 'applies the privacy choice before elevation and applies it only once' {
@@ -827,5 +890,84 @@ Describe 'DS218 HTTPS setup log upload' {
         ($script:logCurlArguments -join ' ') | Should Not Match 'mock-password|ZGVtby'
         ($script:logCurlArguments -join ' ') | Should Match 'https://jinda-logs\.ds218ac\.synology\.me/'
         ($script:logCurlArguments -contains '--insecure') | Should Be $false
+    }
+}
+
+Describe 'One-time DS218 credentials' {
+    It 'saves a DPAPI-protected credential and skips the prompt on a second run' {
+        $path = Join-Path (Join-Path $TestDrive 'JindaOperations') 'JindaLogs.credential.xml'
+        Mock Get-JindaUploadCredentialPath { $path }
+        Mock Test-JindaInteractiveConsole { $true }
+        Mock Read-JindaYesNo { $true }
+        Mock Get-Credential { [pscredential]::new('demo-test', (ConvertTo-SecureString 'mock-password' -AsPlainText -Force)) }
+        Mock Write-Host {}
+        Initialize-JindaUploadCredential
+        Initialize-JindaUploadCredential
+        Assert-MockCalled Get-Credential -Times 1 -Exactly -Scope It
+        (Get-Content -LiteralPath $path -Raw) | Should Not Match 'mock-password'
+        $saved = Get-JindaUploadCredential
+        $saved.UserName | Should Be 'demo-test'
+        $saved.GetNetworkCredential().Password | Should Be 'mock-password'
+    }
+}
+
+Describe 'Tailscale MSI validation' {
+    It 'refuses to execute a download if the hash differs from the published checksum' {
+        Mock Invoke-WebRequest {}
+        Mock Get-FileHash { [pscustomobject]@{ Hash = 'invalid' } }
+        Mock Start-Process {}
+        Mock Write-Host {}
+        { Install-JindaTailscaleClient } | Should Throw 'published SHA-256'
+        Assert-MockCalled Start-Process -Times 0 -Exactly -Scope It
+    }
+}
+
+function Get-JindaTailscaleStatus {
+    param([string]$Path)
+    throw 'Tailscale status must be mocked in init tests.'
+}
+
+function Invoke-JindaTailscaleCli {
+    param([string]$Path, [string[]]$Arguments)
+    throw 'Tailscale commands must be mocked in init tests.'
+}
+
+Describe 'Tailscale sign-in for DS218 uploads' {
+    BeforeEach {
+        $script:tailStatus = 0
+        Mock Test-JindaInteractiveConsole { $true }
+        Mock Invoke-JindaTailscaleCli { [pscustomobject]@{ ExitCode = 1 } }
+        Mock Start-Process {}
+        Mock Start-Sleep {}
+        Mock Write-Host {}
+    }
+
+    It 'keeps the existing tailnet without opening a browser when connected' {
+        Mock Get-JindaTailscaleStatus { [pscustomobject]@{ BackendState = 'Running' } }
+        Connect-JindaUploadTailscale -Path 'tailscale.exe'
+        Assert-MockCalled Invoke-JindaTailscaleCli -Times 0 -Exactly -Scope It
+        Assert-MockCalled Start-Process -Times 0 -Exactly -Scope It
+    }
+
+    It 'opens the official sign-in page and checks for a successful login before returning' {
+        Mock Get-JindaTailscaleStatus {
+            $script:tailStatus++
+            if ($script:tailStatus -ge 3) { return [pscustomobject]@{ BackendState = 'Running' } }
+            [pscustomobject]@{ BackendState = 'NeedsLogin'; AuthURL = 'https://login.tailscale.com/a/test' }
+        }
+        Connect-JindaUploadTailscale -Path 'tailscale.exe' -NewInstall
+        Assert-MockCalled Invoke-JindaTailscaleCli -Times 1 -Exactly -Scope It -ParameterFilter {
+            ($Arguments -join ' ') -eq 'up --json --timeout=5s --accept-dns=false --accept-routes=false'
+        }
+        Assert-MockCalled Start-Process -Times 1 -Exactly -Scope It -ParameterFilter { $FilePath -eq 'https://login.tailscale.com/a/test' }
+        $script:tailStatus | Should Be 3
+    }
+
+    It 'refuses a sign-in URL from a different domain' {
+        Mock Get-JindaTailscaleStatus {
+            [pscustomobject]@{ BackendState = 'NeedsLogin'; AuthURL = 'https://login.tailscale.com.example.invalid/a/test' }
+        }
+        { Connect-JindaUploadTailscale -Path 'tailscale.exe' } | Should Throw 'official browser sign-in URL'
+        Assert-MockCalled Start-Process -Times 0 -Exactly -Scope It
     }
 }

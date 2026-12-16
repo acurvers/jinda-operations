@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-16 - Vraag eenmalig om de NAS-uploadreferentie en bied Tailscale apart aan - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Gebruik HTTPS voor alle loguploads en bied Win11Debloat aan in een apart venster - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Verstuur setup-logs via HTTPS naar Web Station - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Gebruik de DS218-share JindaLogs als standaard - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -25,6 +26,7 @@ Uses the two scripts from the same GitHub ZIP package and selects PowerShell aga
 after the optional software installation.
 Setup uploads logs over HTTPS to the DS218 and keeps a local copy. The uploader
 uses the Windows-protected credential at %LOCALAPPDATA%\JindaOperations\JindaLogs.credential.xml.
+If the credential is missing or unreadable, interactive setup offers to save it before elevation.
 Interactive setup can open Win11Debloat in a separate window without waiting for it.
 .PARAMETER Keyboard
 USInternational (default) or US.
@@ -45,6 +47,8 @@ Ask (default), Yes or No. Allows a normal close if a VS Code update is available
 Ask (default), Yes or No. The question defaults to No.
 .PARAMETER InstallPowerShell7
 Ask (default), Yes or No. Installs or upgrades PowerShell 7 independently of both app groups. Defaults to No.
+.PARAMETER InstallTailscale
+Ask (default), Yes or No. Installs Tailscale if needed and offers browser sign-in before NAS log uploads. Defaults to No.
 .PARAMETER InstallProjectionPlayers
 Ask (default), Yes or No. Enables the separate Yodeck and Xibo choices.
 .PARAMETER InstallYodeck
@@ -95,6 +99,7 @@ param(
     [ValidateSet('Ask', 'Yes', 'No')][string]$CloseVSCodeForUpdate = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallOptionalApps = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallPowerShell7 = 'Ask',
+    [ValidateSet('Ask', 'Yes', 'No')][string]$InstallTailscale = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$WindowsHelloPin = 'Ask',
     [Parameter(DontShow = $true)]
     [ValidateSet('Not checked', 'Skipped', 'No desktop session', 'Already available', 'Unavailable', 'Settings opened', 'Error')]
@@ -207,17 +212,52 @@ function Invoke-JindaChildProcess {
     return $LASTEXITCODE
 }
 
-function Send-JindaSetupLog {
-    param([string]$Path, [string]$Name)
+function Get-JindaUploadCredentialPath {
+    Join-Path $env:LOCALAPPDATA 'JindaOperations\JindaLogs.credential.xml'
+}
 
-    $credentialPath = Join-Path $env:LOCALAPPDATA 'JindaOperations\JindaLogs.credential.xml'
+function Get-JindaUploadCredential {
+    $credentialPath = Get-JindaUploadCredentialPath
     if (-not (Test-Path -LiteralPath $credentialPath -PathType Leaf)) {
         throw 'No DS218 upload credential is configured for this Windows account.'
     }
     $credential = Import-Clixml -LiteralPath $credentialPath -ErrorAction Stop
-    if ($credential -isnot [pscredential] -or $credential.UserName -notmatch '^[A-Za-z0-9._-]+$') {
+    if ($credential -isnot [pscredential] -or $credential.UserName -notmatch '^[A-Za-z0-9._-]+$' -or
+        $credential.Password.Length -eq 0) {
         throw 'The DS218 upload credential is invalid.'
     }
+    return $credential
+}
+
+function Initialize-JindaUploadCredential {
+    if (-not (Test-JindaInteractiveConsole)) { return }
+    try { $null = Get-JindaUploadCredential; return }
+    catch { Write-Verbose 'No usable DS218 upload credential was found.' }
+
+    if (-not (Read-JindaYesNo -Prompt 'Save the DS218 log upload username and password for this Windows account?')) { return }
+    $credential = Get-Credential -Message 'Enter the JindaLogs upload account for the DS218.'
+    if (-not $credential) { return }
+    if ($credential.UserName -notmatch '^[A-Za-z0-9._-]+$' -or $credential.Password.Length -eq 0) {
+        throw 'Enter a JindaLogs username and a non-empty password.'
+    }
+
+    $credentialPath = Get-JindaUploadCredentialPath
+    $null = New-Item -ItemType Directory -Path (Split-Path -Parent $credentialPath) -Force -ErrorAction Stop
+    $temporaryPath = "$credentialPath.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        $credential | Export-Clixml -LiteralPath $temporaryPath -ErrorAction Stop
+        Move-Item -LiteralPath $temporaryPath -Destination $credentialPath -Force -ErrorAction Stop
+        Write-Host 'The DS218 upload credential has been saved for this Windows account.'
+    }
+    finally {
+        if (Test-Path -LiteralPath $temporaryPath) { Remove-Item -LiteralPath $temporaryPath -ErrorAction SilentlyContinue }
+    }
+}
+
+function Send-JindaSetupLog {
+    param([string]$Path, [string]$Name)
+
+    $credential = Get-JindaUploadCredential
     $pair = '{0}:{1}' -f $credential.UserName, $credential.GetNetworkCredential().Password
     $authorization = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pair))
     $curl = Get-Command -Name curl.exe -CommandType Application -ErrorAction Stop
@@ -227,6 +267,9 @@ function Send-JindaSetupLog {
         --proto '=https' --noproxy '*' --resolve 'jinda-logs.ds218ac.synology.me:443:100.111.212.67' `
         --connect-timeout 4 --max-time 25 --header "X-Jinda-Log: $Name" --data-binary "@$Path" `
         'https://jinda-logs.ds218ac.synology.me/'
+    if ($status -eq '401') {
+        throw 'The DS218 rejected the upload credential (HTTP 401). To enter it again, remove the saved JindaLogs.credential.xml from the JindaOperations folder in LocalAppData and rerun setup.'
+    }
     if ($LASTEXITCODE -ne 0 -or $status -ne '201') {
         throw "DS218 log upload failed (curl $LASTEXITCODE, HTTP $status)."
     }
@@ -390,6 +433,99 @@ function Test-JindaDesktopSession {
         if ($owner.ReturnValue -eq 0 -and $owner.Sid -eq $sid) { return $true }
     }
     return $false
+}
+
+function Install-JindaTailscaleClient {
+    $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $package = @{
+        AMD64 = @{ Architecture = 'amd64'; Sha256 = '9b7bef47bc3b6eb717118fc591413321eb0737c59b801c5347ec71dd25cab38b' }
+        ARM64 = @{ Architecture = 'arm64'; Sha256 = 'a1eee062b29e7cb4464e212d29aa7f2c7dad526ba2ac710d1d8070515e0b0e99' }
+        x86 = @{ Architecture = 'x86'; Sha256 = '3a0e9ac581a2e2e98b7ce4347beb3f6d81d1e73fab65c170c0e93fe8cce0ce71' }
+    }[$architecture]
+    if (-not $package) { throw "Tailscale installation is unavailable for Windows architecture $architecture." }
+
+    $release = '1.106.6'
+    $uri = "https://pkgs.tailscale.com/stable/tailscale-setup-$release-$($package.Architecture).msi"
+    $installer = Join-Path ([IO.Path]::GetTempPath()) ('Jinda-Tailscale-' + [guid]::NewGuid().ToString('N') + '.msi')
+    try {
+        Write-Host "Downloading Tailscale $release ($($package.Architecture))..."
+        Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $installer -MaximumRedirection 0 -TimeoutSec 300 -ErrorAction Stop
+        if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $package.Sha256) {
+            throw 'The Tailscale installer does not match the published SHA-256.'
+        }
+        $msiexec = Join-Path $env:WINDIR 'System32\msiexec.exe'
+        $process = Start-Process -FilePath $msiexec -ArgumentList "/i ""$installer"" /qn /norestart" -Wait -PassThru -ErrorAction Stop
+        if ($process.ExitCode -notin @(0, 3010)) { throw "Tailscale MSI installation failed (exit code $($process.ExitCode))." }
+        return [int]$process.ExitCode
+    }
+    finally {
+        if (Test-Path -LiteralPath $installer) { Remove-Item -LiteralPath $installer -ErrorAction SilentlyContinue }
+    }
+}
+
+function Initialize-JindaUploadTailscale {
+    # Import the existing CLI helpers in this function's scope, without applying the standalone setup preferences.
+    . (Join-Path $PSScriptRoot 'configure-tailscale.ps1')
+    $newInstall = $false
+    try { $path = Get-JindaTailscaleCliPath }
+    catch {
+        if ((Install-JindaTailscaleClient) -eq 3010) {
+            Write-Warning 'Tailscale needs a Windows restart before sign-in. Setup will continue.'
+            return 3010
+        }
+        $newInstall = $true
+        $path = Get-JindaTailscaleCliPath
+    }
+    $service = Get-Service -Name Tailscale -ErrorAction Stop
+    if ($service.Status -ne 'Running') {
+        Start-Service -Name Tailscale -ErrorAction Stop
+        $service.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Running, [TimeSpan]::FromSeconds(20))
+    }
+    Connect-JindaUploadTailscale -Path $path -NewInstall:$newInstall
+    return 0
+}
+
+function Connect-JindaUploadTailscale {
+    param([string]$Path, [switch]$NewInstall)
+
+    $status = Get-JindaTailscaleStatus $Path
+    if ($status.BackendState -eq 'Running') {
+        Write-Host 'Tailscale is already connected. Keeping the current tailnet.'
+        return
+    }
+
+    $arguments = @('up', '--json', '--timeout=5s')
+    if ($NewInstall) { $arguments += @('--accept-dns=false', '--accept-routes=false') }
+    $result = Invoke-JindaTailscaleCli $Path $arguments
+    $status = Get-JindaTailscaleStatus $Path
+    if ($result.ExitCode -ne 0 -and $status.BackendState -notin @('Running', 'NeedsLogin', 'NeedsMachineAuth')) {
+        throw "Tailscale could not connect (state: $($status.BackendState))."
+    }
+    if ($status.BackendState -eq 'NeedsLogin') {
+        $uri = $null
+        if (-not [Uri]::TryCreate([string]$status.AuthURL, [UriKind]::Absolute, [ref]$uri) -or
+            $uri.Scheme -ne 'https' -or $uri.Host -ne 'login.tailscale.com' -or $uri.Port -ne 443 -or $uri.UserInfo -ne '') {
+            throw 'Tailscale did not provide an official browser sign-in URL. Sign in from the Tailscale icon in the system tray.'
+        }
+        if (-not (Test-JindaInteractiveConsole)) {
+            Write-Warning 'Sign in to Tailscale from the system tray on this PC. Setup will continue.'
+            return
+        }
+        Start-Process -FilePath $uri.AbsoluteUri -ErrorAction Stop | Out-Null
+        Write-Host 'Finish Tailscale sign-in in the browser. Setup waits up to 90 seconds.'
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while ($status.BackendState -eq 'NeedsLogin' -and $timer.Elapsed.TotalSeconds -lt 90) {
+            Start-Sleep -Seconds 3
+            $status = Get-JindaTailscaleStatus $Path
+        }
+    }
+    if ($status.BackendState -eq 'Running') {
+        Write-Host 'Tailscale connected.'
+    } elseif ($status.BackendState -eq 'NeedsMachineAuth') {
+        Write-Warning 'The selected tailnet requires device approval. Setup will continue.'
+    } else {
+        Write-Warning "Tailscale is not connected (state: $($status.BackendState)). Setup will continue."
+    }
 }
 
 function Start-JindaWin11Debloat {
@@ -790,6 +926,7 @@ function Invoke-JindaInitialization {
         [ValidateSet('Ask', 'Yes', 'No')][string]$CloseVSCodeForUpdate = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$InstallOptionalApps = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$InstallPowerShell7 = 'Ask',
+        [ValidateSet('Ask', 'Yes', 'No')][string]$InstallTailscale = 'Ask',
         [string]$WindowsHelloStatus = 'Not checked',
         [ValidateSet('Ask', 'Yes', 'No')][string]$InstallProjectionPlayers = 'Ask',
         [ValidateSet('Ask', 'Yes', 'No')][string]$InstallYodeck = 'Ask',
@@ -825,6 +962,10 @@ function Invoke-JindaInitialization {
         LanIPAddress = $LanIPAddress
     }
     $options = Get-JindaSetupOptions @choices
+    $configureUploadTailscale = $InstallTailscale -eq 'Yes'
+    if ($InstallTailscale -eq 'Ask' -and (Test-JindaInteractiveConsole)) {
+        $configureUploadTailscale = Read-JindaYesNo -Prompt 'Install Tailscale if needed and sign in before uploading DS218 logs?'
+    }
     $openWin11Debloat = (Test-JindaDesktopSession) -and
         (Read-JindaYesNo -Prompt 'Open the interactive Win11Debloat tool in a separate window?')
     $installWinRMPowerShell7 = $false
@@ -865,6 +1006,7 @@ function Invoke-JindaInitialization {
         'Stop VS Code if needed for update' = $options.CloseVSCodeForUpdate
         'Install optional apps' = $options.InstallOptionalApps
         'Install or update PowerShell 7' = $options.InstallPowerShell7
+        'Set up Tailscale for DS218 log uploads' = $configureUploadTailscale
         'Install Yodeck Player' = $options.InstallYodeck
         'Install Xibo Player' = $options.InstallXibo
         'Install ClamAV for on-demand scans' = $options.InstallClamAV
@@ -907,6 +1049,12 @@ function Invoke-JindaInitialization {
         }
     }
     Write-Host "Using scripts from GitHub package: $folder"
+
+    $tailscaleCode = 0
+    if ($configureUploadTailscale) {
+        try { $tailscaleCode = Initialize-JindaUploadTailscale }
+        catch { Write-Warning "Tailscale setup failed. Setup will continue: $($_.Exception.Message)" }
+    }
 
     if ($options.RemoveDiscord) { Uninstall-JindaDiscord }
 
@@ -973,7 +1121,7 @@ function Invoke-JindaInitialization {
     Write-Host ''
     Write-JindaWindowsVersion -IncludeSupport
 
-    if ($winrmPowerShellCode -eq 3010 -or $installCode -eq 3010 -or $configCode -eq 3010) {
+    if ($tailscaleCode -eq 3010 -or $winrmPowerShellCode -eq 3010 -or $installCode -eq 3010 -or $configCode -eq 3010) {
         Write-Host 'Jinda setup completed. Restart Windows to apply the changes.'
         return 3010
     }
@@ -987,7 +1135,10 @@ if ($MyInvocation.InvocationName -ne '.') {
     $startupTranscript = $false
     $exitCode = 1
     try {
+        if (-not $RuntimeReady) { Write-Host "Jinda init 1.7.0 | Last modified: 2026-12-16 12:31:06 +01:00" }
         if (-not $RuntimeReady -and -not $WhatIfPreference) {
+            try { Initialize-JindaUploadCredential }
+            catch { Write-Warning "Could not save the DS218 upload credential: $($_.Exception.Message)" }
             try {
                 $startupFolder = Join-Path $env:LOCALAPPDATA 'JindaOperations\Logs'
                 New-Item -ItemType Directory -Path $startupFolder -Force -ErrorAction Stop | Out-Null
@@ -999,7 +1150,6 @@ if ($MyInvocation.InvocationName -ne '.') {
                 Write-Warning "Could not start the pre-UAC log: $($_.Exception.Message)"
             }
         }
-        if (-not $RuntimeReady) { Write-Host "Jinda init 1.6.0 | Last modified: 2026-12-16 11:49:11 +01:00" }
         if (-not $RuntimeReady -and -not $WhatIfPreference -and
             (Read-JindaYesNo -Prompt 'Turn off the six Windows Recommendations & offers settings for the current user?' -Choice $DisableRecommendationsAndOffers)) {
             Disable-JindaRecommendationsAndOffers
@@ -1024,6 +1174,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($CloseVSCodeForUpdate -ne 'Ask') { $scriptArguments += @('-CloseVSCodeForUpdate', $CloseVSCodeForUpdate) }
         if ($InstallOptionalApps -ne 'Ask') { $scriptArguments += @('-InstallOptionalApps', $InstallOptionalApps) }
         if ($InstallPowerShell7 -ne 'Ask') { $scriptArguments += @('-InstallPowerShell7', $InstallPowerShell7) }
+        if ($InstallTailscale -ne 'Ask') { $scriptArguments += @('-InstallTailscale', $InstallTailscale) }
         if ($InstallProjectionPlayers -ne 'Ask') { $scriptArguments += @('-InstallProjectionPlayers', $InstallProjectionPlayers) }
         if ($InstallYodeck -ne 'Ask') { $scriptArguments += @('-InstallYodeck', $InstallYodeck) }
         if ($InstallXibo -ne 'Ask') { $scriptArguments += @('-InstallXibo', $InstallXibo) }
@@ -1050,6 +1201,7 @@ if ($MyInvocation.InvocationName -ne '.') {
                 CloseVSCodeForUpdate = $CloseVSCodeForUpdate
                 InstallOptionalApps = $InstallOptionalApps
                 InstallPowerShell7 = $InstallPowerShell7
+                InstallTailscale = $InstallTailscale
                 InstallProjectionPlayers = $InstallProjectionPlayers
                 InstallYodeck = $InstallYodeck
                 InstallXibo = $InstallXibo
