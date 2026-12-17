@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Controleer de PowerShell LTS- en MSI-aanduidingen op de installatieregel - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Controleer de huidige PowerShell-versie op de installatieregel - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Test de keuze voor Remote Computer ID vóór UAC - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de aparte PowerShell Store-verwijderkeuze en de MSI-afhankelijkheid - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -87,6 +88,7 @@ Describe 'Choices are collected once before unattended setup' {
 
     It 'defaults to essential apps only and skips the individual player questions' {
         foreach ($answer in @('', '', '', '', '', '', '', '', '', '', '', '', '', '')) { $script:answers.Enqueue($answer) }
+        Mock Get-JindaPowerShellRuntimeDescription { 'PowerShell 7.6.11 (LTS, system-wide MSI)' }
         $options = Get-JindaSetupOptions
         $options.InstallEssentialApps | Should Be $true
         $options.CloseVSCodeForUpdate | Should Be $true
@@ -108,7 +110,7 @@ Describe 'Choices are collected once before unattended setup' {
         $script:prompts[0] | Should Be 'Install essential apps (TeamViewer, VS Code, Everything, Notepad++, Chrome, LastPass and Git Bash)? [Y/n/o]'
         $script:prompts[1] | Should Be 'Stop VS Code if needed for update? [Y/n/o]'
         $script:prompts[2] | Should Be 'Install optional apps? [y/N/o]'
-        $script:prompts[3] | Should Be "Install or update PowerShell 7? [$($PSVersionTable.PSVersion)] [y/N/o]"
+        $script:prompts[3] | Should Be 'Install or update PowerShell 7? [PowerShell 7.6.11 (LTS, system-wide MSI)] [y/N/o]'
         $script:prompts[4] | Should Be 'Install projection players? [y/N/o]'
         $script:prompts[5] | Should Be 'Install ClamAV for on-demand scans? [y/N/o]'
         $script:prompts[6] | Should Be 'Enable Remote Desktop (RDP) on the LAN? [y/N/o]'
