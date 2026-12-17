@@ -37,6 +37,12 @@ referentie of weigert de NAS die, dan gaat setup verder met de lokale kopie.
 Init biedt Windows Hello aan vanuit de sessie van de ingelogde gebruiker.
 De setupkeuzes komen vóór de software-installatie en Windows-configuratie.
 
+Met de optionele salonagenda-stap maak je een lokaal standaardaccount `salon` aan
+of gebruik je het bestaande standaardaccount. Voer lokaal het Windows-wachtwoord in.
+Windows meldt `salon` daarna automatisch aan bij het opstarten en opent de Jinda-agenda
+als Chrome-app. Chrome moet voor alle gebruikers geïnstalleerd zijn. Meld je bij het
+eerste gebruik eenmalig aan bij Jinda in het Chrome-profiel van `salon`.
+
 De eigen vragen, statusmeldingen, waarschuwingen en foutmeldingen van de drie scripts
 zijn in het Engels. Uitvoer van Windows, WinGet en andere externe programma's volgt
 hun eigen taalinstelling.

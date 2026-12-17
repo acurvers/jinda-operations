@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Test dat alleen de salonagenda wordt ingesteld bij de exclusieve setupkeuze - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Test DS218-voorbereiding zonder lokaal apparaatcredential - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Controleer de nieuwe PowerShell-opstartmelding vóór en na UAC - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Test de installatie van Remote Computer ID, het label, de integriteitscontrole en start bij aanmelden - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -434,6 +435,15 @@ Describe 'Initialization orchestrates the two existing scripts' {
         $script:initLaunches.Count | Should Be 1
         $script:initLaunches[0].Path | Should Match 'set-windows-english\.ps1$'
         ($script:initLaunches[0].Arguments -join ' ') | Should Be '-Keyboard USInternational -SelectedStepsOnly -KeepPcOnline'
+    }
+
+    It 'runs the salon calendar alone without other installers or Windows changes' {
+        Mock Set-JindaSalonCalendar {}
+        $options = [pscustomobject]@{ OnlyStep = 'ConfigureSalonCalendar'; ConfigureSalonCalendar = $true }
+        Invoke-JindaInitialization -SetupOptions $options | Should Be 0
+        $script:initLaunches.Count | Should Be 0
+        Assert-MockCalled Set-JindaSalonCalendar -Times 1 -Exactly -Scope It
+        Assert-MockCalled Write-JindaWindowsUpdateStatus -Times 0 -Exactly -Scope It
     }
 
     It 'runs Store removal alone and waits for a required MSI restart' {

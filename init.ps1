@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Bied een lokaal salon-account met automatisch aanmelden en de Jinda-agenda in Chrome aan - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Toon de gevonden PowerShell 7-installatie in de installatievraag - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Toon releasekanaal en installatietype in de PowerShell 7-installatievraag - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Controleer het DS218-apparaatcredential vóór Tailscale-voorbereiding - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -145,7 +146,8 @@ param(
     [ValidateSet('Ask', 'Yes', 'No')][string]$CheckWindowsUpdates = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$RemoveStorePowerShell7 = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallRemoteComputerId = 'Ask',
-    [ValidateSet('Ask', 'Yes', 'No')][string]$KeepPcOnline = 'Ask'
+    [ValidateSet('Ask', 'Yes', 'No')][string]$KeepPcOnline = 'Ask',
+    [ValidateSet('Ask', 'Yes', 'No')][string]$ConfigureSalonCalendar = 'Ask'
 )
 
 # BEGIN shared runtime (kept identical in all entry scripts).
@@ -1241,6 +1243,132 @@ function Install-JindaRemoteComputerId {
     Write-Host 'Remote Computer ID will show the computer name at the next sign-in for this Windows account.'
 }
 
+function Initialize-JindaSalonAutoLogonType {
+    if ('JindaSalonAutoLogon' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security;
+
+public static class JindaSalonAutoLogon {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LsaString {
+        public ushort Length, MaximumLength;
+        public IntPtr Buffer;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ObjectAttributes {
+        public int Length;
+        public IntPtr RootDirectory, ObjectName;
+        public uint Attributes;
+        public IntPtr SecurityDescriptor, SecurityQualityOfService;
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool LogonUser(string user, string domain, IntPtr password,
+        int logonType, int provider, out IntPtr token);
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaOpenPolicy(IntPtr system, ref ObjectAttributes attributes,
+        uint access, out IntPtr handle);
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaStorePrivateData(IntPtr handle, ref LsaString name, ref LsaString data);
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaClose(IntPtr handle);
+    [DllImport("advapi32.dll")]
+    private static extern int LsaNtStatusToWinError(uint status);
+
+    public static void Store(string user, string machine, SecureString password) {
+        const uint createSecret = 0x20;
+        const int interactive = 2;
+        const string key = "DefaultPassword";
+        IntPtr secret = IntPtr.Zero, name = IntPtr.Zero, policy = IntPtr.Zero;
+        try {
+            secret = Marshal.SecureStringToGlobalAllocUnicode(password);
+            IntPtr token;
+            if (!LogonUser(user, machine, secret, interactive, 0, out token))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            CloseHandle(token);
+            var attributes = new ObjectAttributes { Length = Marshal.SizeOf(typeof(ObjectAttributes)) };
+            uint status = LsaOpenPolicy(IntPtr.Zero, ref attributes, createSecret, out policy);
+            if (status != 0) throw new Win32Exception(LsaNtStatusToWinError(status));
+            name = Marshal.StringToHGlobalUni(key);
+            var secretName = new LsaString {
+                Buffer = name, Length = (ushort)(key.Length * 2), MaximumLength = (ushort)((key.Length + 1) * 2)
+            };
+            var secretData = new LsaString {
+                Buffer = secret, Length = (ushort)(password.Length * 2), MaximumLength = (ushort)((password.Length + 1) * 2)
+            };
+            status = LsaStorePrivateData(policy, ref secretName, ref secretData);
+            if (status != 0) throw new Win32Exception(LsaNtStatusToWinError(status));
+        } finally {
+            if (policy != IntPtr.Zero) LsaClose(policy);
+            if (name != IntPtr.Zero) Marshal.FreeHGlobal(name);
+            if (secret != IntPtr.Zero) Marshal.ZeroFreeGlobalAllocUnicode(secret);
+        }
+    }
+}
+'@ -ErrorAction Stop
+}
+
+function Set-JindaSalonCalendar {
+    $ErrorActionPreference = 'Stop'
+    if (-not (Test-JindaAdministrator)) { throw 'Salon calendar setup requires administrator privileges.' }
+    if (-not (Test-JindaInteractiveConsole)) { throw 'Run this step from an interactive Windows console to enter the local salon password.' }
+    $chrome = foreach ($root in @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Select-Object -Unique) {
+        if (-not $root) { continue }
+        $candidate = Join-Path $root 'Google\Chrome\Application\chrome.exe'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $candidate; break }
+    }
+    if (-not $chrome) { throw 'Install Google Chrome for all users before setting up the salon calendar.' }
+
+    $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+    $current = Get-ItemProperty -LiteralPath $winlogon
+    if ($current.AutoAdminLogon -eq '1' -and
+        ($current.DefaultUserName -ne 'salon' -or $current.DefaultDomainName -notin @('.', $env:COMPUTERNAME))) {
+        throw 'Automatic sign-in is already configured for another account on this PC.'
+    }
+
+    $account = Get-LocalUser -Name salon -ErrorAction SilentlyContinue
+    if ($account) {
+        if (-not $account.Enabled) { throw 'The existing local salon account is disabled.' }
+        $administratorGroup = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+        if ($account.SID -in (Get-LocalGroupMember -SID $administratorGroup).SID) {
+            throw 'The existing salon account is an administrator. Automatic sign-in requires a standard account.'
+        }
+    }
+    Initialize-JindaSalonAutoLogonType
+    $password = Read-Host 'Enter the Windows password for the local salon account (choose one if the account is new)' -AsSecureString
+    try {
+        if (-not $password.Length) { throw 'The local salon account needs a password.' }
+        if (-not $account) {
+            $account = New-LocalUser -Name salon -Password $password -Description 'Jinda calendar desktop account' -PasswordNeverExpires
+            $users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+            if ($account.SID -notin (Get-LocalGroupMember -SID $users).SID) {
+                Add-LocalGroupMember -SID $users -Member $account
+            }
+        }
+        [JindaSalonAutoLogon]::Store('salon', $env:COMPUTERNAME, $password)
+    } finally { $password.Dispose() }
+
+    $user = "$env:COMPUTERNAME\salon"
+    $calendar = 'https://jinda-massage.nl/wp-admin/admin.php?page=wpamelia-calendar#/calendar'
+    $action = New-ScheduledTaskAction -Execute $chrome -Argument "--no-first-run --no-default-browser-check --app=`"$calendar`""
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([timespan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName 'Jinda Salon Calendar' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+
+    Set-ItemProperty -LiteralPath $winlogon -Name DefaultUserName -Value 'salon' -Type String
+    Set-ItemProperty -LiteralPath $winlogon -Name DefaultDomainName -Value $env:COMPUTERNAME -Type String
+    Remove-ItemProperty -LiteralPath $winlogon -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue
+    Set-ItemProperty -LiteralPath $winlogon -Name AutoAdminLogon -Value '1' -Type String
+    Write-Host 'At the next Windows startup, salon signs in and opens the Jinda calendar in Chrome. Sign in to Jinda in Chrome once.'
+}
+
 function Get-JindaSetupOptions {
     param(
         [string]$InstallApps = 'Ask', [string]$RemoteDesktop = 'Ask',
@@ -1252,7 +1380,7 @@ function Get-JindaSetupOptions {
         [string]$InstallClamAV = 'Ask', [string]$LockChromeDownloads = 'Ask', [string]$CheckWindowsUpdates = 'Ask',
         [switch]$IncludeStartup, [string]$DisableRecommendationsAndOffers = 'Ask',
         [string]$WindowsHelloPin = 'Ask', [string]$KeepPcOnline = 'Ask', [string]$RemoveStorePowerShell7 = 'Ask',
-        [string]$InstallRemoteComputerId = 'Ask'
+        [string]$InstallRemoteComputerId = 'Ask', [string]$ConfigureSalonCalendar = 'Ask'
     )
     $options = [pscustomobject]@{
         OnlyStep = ''; DisableRecommendationsAndOffers = $false
@@ -1263,7 +1391,7 @@ function Get-JindaSetupOptions {
         RemoveDiscord = $false; LockChromeDownloads = $false; CheckWindowsUpdates = $false; KeepPcOnline = $false
         OpenWin11Debloat = $false; InstallWinRMPowerShell7 = $false
         InstallRemoteComputerId = $false
-        RemoveStorePowerShell7 = $false
+        RemoveStorePowerShell7 = $false; ConfigureSalonCalendar = $false
         RegisterWinGet = $false; LanIPAddress = ''; LanInterfaceAlias = ''; LanPrefixLength = $null
     }
     Write-Host 'Choose the setup options. Use O to run only the current step.'
@@ -1317,6 +1445,7 @@ function Get-JindaSetupOptions {
     Read-JindaSetupChoice $options KeepPcOnline 'Keep the PC awake on AC power?' -Choice $KeepPcOnline
     Read-JindaSetupChoice $options RemoveStorePowerShell7 'Remove the PowerShell 7 Store app for all users after verifying the system-wide 7.6 LTS MSI?' -Choice $RemoveStorePowerShell7
     if ($IncludeStartup -and -not $options.OnlyStep) {
+        Read-JindaSetupChoice $options ConfigureSalonCalendar 'Set up the local salon account to sign in automatically and open the Jinda calendar in Chrome?' -Choice $ConfigureSalonCalendar
         Read-JindaSetupChoice $options InstallRemoteComputerId 'Show the computer name at the bottom right and start Remote Computer ID at sign-in for this Windows account?' -Choice $InstallRemoteComputerId
         if (-not $options.OnlyStep -and (Test-JindaDesktopSession)) {
             Read-JindaSetupChoice $options OpenWin11Debloat 'Open the interactive Win11Debloat tool in a separate window?'
@@ -1619,7 +1748,8 @@ function Invoke-JindaInitialization {
     $configureWindows = -not $onlyStep -or $options.RemoteDesktop -or $options.PowerShellRemoting -or
         $options.RemoveBundledApps -or $options.LockChromeDownloads -or $options.KeepPcOnline
     if ($onlyStep -and -not ($installSoftwareSelected -or $configureWindows -or $installWinRMPowerShell7 -or
-        $registerExistingWinGet -or $openWin11Debloat -or $options.RemoveDiscord -or $options.CheckWindowsUpdates -or $options.RemoveStorePowerShell7)) {
+        $registerExistingWinGet -or $openWin11Debloat -or $options.RemoveDiscord -or $options.CheckWindowsUpdates -or
+        $options.RemoveStorePowerShell7 -or $options.ConfigureSalonCalendar)) {
         Write-Host 'The selected step was skipped.'
         return 0
     }
@@ -1643,6 +1773,7 @@ function Invoke-JindaInitialization {
         'Restrict Chrome downloads to the Downloads folder' = $options.LockChromeDownloads
         'Check for Windows updates' = $options.CheckWindowsUpdates
         'Keep the PC awake on AC power' = $options.KeepPcOnline
+        'Configure the salon account and Chrome calendar at sign-in' = $options.ConfigureSalonCalendar
         'Register WinGet for this Windows account' = $registerExistingWinGet
         'Repair WinGet' = ($RepairWinGet -and $wingetAppsSelected -and -not $onlyStep)
     }
@@ -1737,6 +1868,9 @@ function Invoke-JindaInitialization {
         }
     }
     elseif (-not $onlyStep -and -not $wingetAppsSelected) { Write-Host 'Software installation and any WinGet repair have been skipped as requested.' }
+    if ($options.ConfigureSalonCalendar) {
+        Invoke-JindaStep 'Configure the salon account and Chrome calendar at sign-in' { Set-JindaSalonCalendar }
+    }
 
     # Let software installation and the optional bundled-app removal finish before Win11Debloat can modify apps.
     if ($openWin11Debloat -and -not $options.RemoveBundledApps) {
@@ -1815,7 +1949,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.16.5 | Last modified: 2026-12-17 10:11:10 +01:00'
+    $build = 'Jinda init 1.17.0 | Last modified: 2026-12-17 11:01:00 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false

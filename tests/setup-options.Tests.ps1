@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Test de standaardkeuze en uitsluitende setup van de salonagenda - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Test de geïnstalleerde PowerShell 7-versie in de prompt vanuit Windows PowerShell - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Controleer de PowerShell LTS- en MSI-aanduidingen op de installatieregel - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Controleer de huidige PowerShell-versie op de installatieregel - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -228,11 +229,25 @@ Describe 'Choices are collected once before unattended setup' {
         param($Answer, $Selected, $OnlyStep)
         Mock Test-JindaDesktopSession { $false }
         $script:answers.Enqueue($Answer)
-        $options = Get-JindaSetupOptions -IncludeStartup -DisableRecommendationsAndOffers Yes -InstallApps No -InstallPowerShell7 No -InstallProjectionPlayers No -InstallClamAV No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -RemoveDiscord No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No -RemoveStorePowerShell7 No
+        $options = Get-JindaSetupOptions -IncludeStartup -DisableRecommendationsAndOffers Yes -InstallApps No -InstallPowerShell7 No -InstallProjectionPlayers No -InstallClamAV No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -RemoveDiscord No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No -RemoveStorePowerShell7 No -ConfigureSalonCalendar No
         $options.InstallRemoteComputerId | Should Be $Selected
         $options.OnlyStep | Should Be $OnlyStep
         $options.DisableRecommendationsAndOffers | Should Be (-not $Selected)
         $script:prompts[0] | Should Match 'start Remote Computer ID at sign-in for this Windows account\? \[y/N/o\]$'
+    }
+
+    It 'offers the salon calendar with No by default and supports running it alone' -TestCases @(
+        @{Answer=''; Selected=$false; OnlyStep=''}
+        @{Answer='o'; Selected=$true; OnlyStep='ConfigureSalonCalendar'}
+    ) {
+        param($Answer, $Selected, $OnlyStep)
+        Mock Test-JindaDesktopSession { $false }
+        $script:answers.Enqueue($Answer)
+        $options = Get-JindaSetupOptions -IncludeStartup -DisableRecommendationsAndOffers Yes -InstallApps No -InstallPowerShell7 No -InstallProjectionPlayers No -InstallClamAV No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -RemoveDiscord No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No -RemoveStorePowerShell7 No -InstallRemoteComputerId No
+        $options.ConfigureSalonCalendar | Should Be $Selected
+        $options.OnlyStep | Should Be $OnlyStep
+        $options.DisableRecommendationsAndOffers | Should Be (-not $Selected)
+        $script:prompts[0] | Should Match 'open the Jinda calendar in Chrome\? \[y/N/o\]$'
     }
 
     It 'asks only which player to install after O at the projection group' {
