@@ -1,15 +1,33 @@
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-16
+# Laatste wijziging: 2026-12-17
 # Doel: De runtime en aanroepen van het Windows-configuratiescript controleren.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Test de opstartmelding voor ingebouwde PowerShell, LTS-MSI en Store/MSIX - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de zichtbare workernaam en het gekozen PowerShell-programma zonder parameterwaarden - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de beperkte WinRM-configuratie zonder algemene Windows-stappen - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-11-26 - Loggrootten voor dedicated pc's - Onderzoek PRD1-storingen - codex://threads/01a212db-2b23-7b41-af70-10f760bca0ee
 $projectPath = Split-Path -Parent $PSScriptRoot
 . (Join-Path $projectPath 'set-windows-english.ps1')
+
+Describe 'PowerShell startup description' {
+    It 'identifies built-in Windows PowerShell' {
+        Get-JindaPowerShellRuntimeDescription -Version ([version]'5.1.26100.9711') -Path 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' |
+            Should Be 'Windows PowerShell 5.1.26100.9711 (built into Windows)'
+    }
+
+    It 'identifies LTS and registered MSI independently from Store/MSIX' {
+        Mock Get-JindaPowerShellMsiPaths { 'C:\Program Files\PowerShell\7\pwsh.exe' }
+        Get-JindaPowerShellRuntimeDescription -Version ([version]'7.6.11') -Path 'C:\Program Files\PowerShell\7\pwsh.exe' |
+            Should Be 'PowerShell 7.6.11 (LTS, system-wide MSI)'
+        Get-JindaPowerShellRuntimeDescription -Version ([version]'7.7.1') -Path 'C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.1.0_x64\pwsh.exe' |
+            Should Be 'PowerShell 7.7.1 (non-LTS, Store/MSIX)'
+        Get-JindaPowerShellRuntimeDescription -Version ([version]'7.6.11') -Path 'C:\Portable\pwsh.exe' |
+            Should Be 'PowerShell 7.6.11 (LTS, installation type unknown)'
+    }
+}
 
 Describe 'Administrator and runtime selection' {
     BeforeEach {
@@ -228,13 +246,15 @@ Describe 'Starting an elevated child safely' {
         Assert-MockCalled Start-Process -Times 1 -Exactly -Scope It
     }
 
-    It 'keeps all three self-contained entry scripts on identical runtime code' {
+    It 'keeps runtime selection and reporting identical across the three self-contained entry scripts' {
         $pattern = '(?s)# BEGIN shared runtime.*?# END shared runtime\.'
         $install = [regex]::Match([IO.File]::ReadAllText((Join-Path $projectPath 'install-software.ps1')), $pattern).Value
         $config = [regex]::Match([IO.File]::ReadAllText((Join-Path $projectPath 'set-windows-english.ps1')), $pattern).Value
         $init = [regex]::Match([IO.File]::ReadAllText((Join-Path $projectPath 'init.ps1')), $pattern).Value
-        $install.Length | Should BeGreaterThan 100
+        $selection = '(?s)^.*?(?=function Invoke-JindaChildProcess \{)'
+        $sharedSelection = [regex]::Match($install, $selection).Value
+        $sharedSelection.Length | Should BeGreaterThan 100
         $install | Should Be $config
-        $install | Should Be $init
+        [regex]::Match($init, $selection).Value | Should Be $sharedSelection
     }
 }

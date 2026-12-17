@@ -1,11 +1,12 @@
 #Requires -Version 5.1
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-16
+# Laatste wijziging: 2026-12-17
 # Doel: Dedicated Windows-pc configureren, inclusief de omvang van de gebeurtenislogboeken.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Toon bij start de PowerShell-versie, het releasekanaal en het installatietype - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Pas de timers voor slaapstand en sluimerstand op netstroom aan met powercfg - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Selecteer voor WinRM het geregistreerde MSI-pakket van PowerShell 7.6 LTS en deel de voortgangsweergave - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Benoem de scriptuitvoering en de actieve stap in console en log - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -171,6 +172,33 @@ function Get-JindaCurrentPowerShell {
     return (Get-Process -Id $PID).Path
 }
 
+function Get-JindaPowerShellRuntimeDescription {
+    param(
+        $Version = $PSVersionTable.PSVersion,
+        [string]$Path = (Get-JindaCurrentPowerShell)
+    )
+
+    if ($Version.Major -lt 6) { return "Windows PowerShell $Version (built into Windows)" }
+
+    $channel = if ("$Version" -match '-') {
+        'Preview'
+    } elseif ($Version.Major -eq 7 -and $Version.Minor -in @(4, 6)) {
+        'LTS'
+    } else {
+        'non-LTS'
+    }
+
+    $installation = 'installation type unknown'
+    if ($Path -match '[\\/]WindowsApps[\\/]') {
+        $installation = 'Store/MSIX'
+    } else {
+        try {
+            if ($Path -in @(Get-JindaPowerShellMsiPaths)) { $installation = 'system-wide MSI' }
+        } catch { Write-Verbose "Could not read PowerShell MSI registration: $($_.Exception.Message)" }
+    }
+    return "PowerShell $Version ($channel, $installation)"
+}
+
 function Write-JindaProgress {
     param([string]$Activity, [Diagnostics.Stopwatch]$Timer, [int]$Percent = -1)
 
@@ -259,8 +287,8 @@ function Invoke-JindaManagedScript {
         $null = Start-Transcript -LiteralPath $logPath -Force
         $transcriptStarted = $true
         Write-Host "Log file: $logPath"
-        Write-Host ('[START] {0} | PowerShell {1} ({2}) | administrator' -f
-            (Split-Path -Leaf $ScriptPath), $PSVersionTable.PSVersion, $PSVersionTable.PSEdition)
+        Write-Host ('[START] {0} | {1} | administrator' -f
+            (Split-Path -Leaf $ScriptPath), (Get-JindaPowerShellRuntimeDescription))
         return (& $Work)
     }
     catch {

@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Controleer de nieuwe PowerShell-opstartmelding vóór en na UAC - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Test de installatie van Remote Computer ID, het label, de integriteitscontrole en start bij aanmelden - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de volgorde van RDP, WinRM en OpenSSH en het doorgeven van de OpenSSH-herstartcode - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de LTS-startcontrole en uitgestelde verwijdering van PowerShell 7 uit de Store - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -750,7 +751,12 @@ Describe 'Initialization collects the plan before changing the desktop and prese
     }
 
     It 'prepares uploads before the choices, even with a legacy Tailscale No parameter' {
+        Mock Write-Host {}
+        Mock Get-JindaPowerShellRuntimeDescription { 'Windows PowerShell 5.1.26100.9711 (built into Windows)' }
         & $script:initEntry -InstallTailscale No -RepairWinGet -Keyboard US
+        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Object -eq '[START] init.ps1 | Windows PowerShell 5.1.26100.9711 (built into Windows) | setup entry'
+        }
         ($script:entryEvents -join ',') | Should Be 'prepare-upload,transcript,choices,dependencies,lan,privacy,discord,pin,elevate'
         Assert-MockCalled Get-JindaSetupOptions -Times 1 -Exactly -Scope It -ParameterFilter { $IncludeStartup }
         ($script:relayedArguments -contains '-RepairWinGet') | Should Be $true
@@ -770,7 +776,7 @@ Describe 'Initialization collects the plan before changing the desktop and prese
         & $script:initEntry -RuntimeReady -SetupPlan $encoded -RepairWinGet -Keyboard US -WindowsHelloStatus 'Settings opened' -StartupLogPath 'C:\Users\Nuc\AppData\Local\JindaOperations\Logs\init-startup-20261216-120000-456.log'
         ($script:entryEvents -join ',') | Should Be 'publish-startup,transcript,summary'
         Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -like 'Jinda init * | Last modified: *' }
-        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -like '[[]START] init.ps1 | PowerShell * | administrator' }
+        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { $Object -like '[[]START] init.ps1 | *PowerShell * | administrator' }
         Assert-MockCalled Invoke-JindaInitialization -Times 1 -Exactly -Scope It -ParameterFilter {
             $SetupOptions.OpenSSH -and $SetupOptions.LanIPAddress -eq '10.20.30.40' -and
             $Keyboard -eq 'US' -and $RepairWinGet -and $WindowsHelloStatus -eq 'Settings opened'

@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Toon bij start de PowerShell-versie, het releasekanaal en het installatietype - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Bied Remote Computer ID aan voor de aangemelde gebruiker met computernaam onderin en start bij aanmelden - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Configureer gekozen RDP en WinRM vóór de installatie van OpenSSH - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Bied verwijdering van PowerShell 7 uit de Store aan na controle van de systeembrede LTS-MSI - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -249,6 +250,33 @@ function Get-JindaPowerShell {
 
 function Get-JindaCurrentPowerShell {
     return (Get-Process -Id $PID).Path
+}
+
+function Get-JindaPowerShellRuntimeDescription {
+    param(
+        $Version = $PSVersionTable.PSVersion,
+        [string]$Path = (Get-JindaCurrentPowerShell)
+    )
+
+    if ($Version.Major -lt 6) { return "Windows PowerShell $Version (built into Windows)" }
+
+    $channel = if ("$Version" -match '-') {
+        'Preview'
+    } elseif ($Version.Major -eq 7 -and $Version.Minor -in @(4, 6)) {
+        'LTS'
+    } else {
+        'non-LTS'
+    }
+
+    $installation = 'installation type unknown'
+    if ($Path -match '[\\/]WindowsApps[\\/]') {
+        $installation = 'Store/MSIX'
+    } else {
+        try {
+            if ($Path -in @(Get-JindaPowerShellMsiPaths)) { $installation = 'system-wide MSI' }
+        } catch { Write-Verbose "Could not read PowerShell MSI registration: $($_.Exception.Message)" }
+    }
+    return "PowerShell $Version ($channel, $installation)"
 }
 
 function Write-JindaProgress {
@@ -501,8 +529,8 @@ function Invoke-JindaManagedScript {
         $null = Start-Transcript -LiteralPath $logPath -Force
         $transcriptStarted = $true
         Write-Host "Log file: $logPath"
-        Write-Host ('[START] {0} | PowerShell {1} ({2}) | administrator' -f
-            (Split-Path -Leaf $ScriptPath), $PSVersionTable.PSVersion, $PSVersionTable.PSEdition)
+        Write-Host ('[START] {0} | {1} | administrator' -f
+            (Split-Path -Leaf $ScriptPath), (Get-JindaPowerShellRuntimeDescription))
         return (& $Work)
     }
     catch {
@@ -1772,7 +1800,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.16.0 | Last modified: 2026-12-17 09:48:20 +01:00'
+    $build = 'Jinda init 1.16.1 | Last modified: 2026-12-17 09:53:00 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false
@@ -1783,7 +1811,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     try {
         if (-not $RuntimeReady -and -not $LogUploadStage) {
             Write-Host $build
-            Write-Host "[START] init.ps1 | PowerShell $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition)) | setup entry"
+            Write-Host "[START] init.ps1 | $(Get-JindaPowerShellRuntimeDescription) | setup entry"
         }
         if ($WhatIfPreference) {
             $exitCode = Invoke-JindaInitialization -WhatIf

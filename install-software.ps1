@@ -1,9 +1,11 @@
 #Requires -Version 5.1
 # Auteur oorspronkelijke versie: Onbekend
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-16
+# Laatste wijziging: 2026-12-17
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Toon bij start de PowerShell-versie, het releasekanaal en het installatietype - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
+# 2026-12-17 - Toon live OpenSSH-servicingmeldingen en gebruik direct DISM vanuit Store-PowerShell - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Selecteer voor WinRM het geregistreerde MSI-pakket van PowerShell 7.6 LTS en deel de voortgangsweergave - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Toon live DISM-voortgang en verstreken tijd bij de installatie van OpenSSH - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Laat DISM.exe de OpenSSH-capabilities overnemen bij een PowerShell-registratiefout - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -176,6 +178,33 @@ function Get-JindaCurrentPowerShell {
     return (Get-Process -Id $PID).Path
 }
 
+function Get-JindaPowerShellRuntimeDescription {
+    param(
+        $Version = $PSVersionTable.PSVersion,
+        [string]$Path = (Get-JindaCurrentPowerShell)
+    )
+
+    if ($Version.Major -lt 6) { return "Windows PowerShell $Version (built into Windows)" }
+
+    $channel = if ("$Version" -match '-') {
+        'Preview'
+    } elseif ($Version.Major -eq 7 -and $Version.Minor -in @(4, 6)) {
+        'LTS'
+    } else {
+        'non-LTS'
+    }
+
+    $installation = 'installation type unknown'
+    if ($Path -match '[\\/]WindowsApps[\\/]') {
+        $installation = 'Store/MSIX'
+    } else {
+        try {
+            if ($Path -in @(Get-JindaPowerShellMsiPaths)) { $installation = 'system-wide MSI' }
+        } catch { Write-Verbose "Could not read PowerShell MSI registration: $($_.Exception.Message)" }
+    }
+    return "PowerShell $Version ($channel, $installation)"
+}
+
 function Write-JindaProgress {
     param([string]$Activity, [Diagnostics.Stopwatch]$Timer, [int]$Percent = -1)
 
@@ -264,8 +293,8 @@ function Invoke-JindaManagedScript {
         $null = Start-Transcript -LiteralPath $logPath -Force
         $transcriptStarted = $true
         Write-Host "Log file: $logPath"
-        Write-Host ('[START] {0} | PowerShell {1} ({2}) | administrator' -f
-            (Split-Path -Leaf $ScriptPath), $PSVersionTable.PSVersion, $PSVersionTable.PSEdition)
+        Write-Host ('[START] {0} | {1} | administrator' -f
+            (Split-Path -Leaf $ScriptPath), (Get-JindaPowerShellRuntimeDescription))
         return (& $Work)
     }
     catch {
@@ -730,8 +759,18 @@ function Enable-JindaSshPowerShell {
     }
 }
 
+function Write-JindaDismLogUpdates {
+    param([string]$LogPath, [Collections.Generic.HashSet[string]]$Seen)
+
+    if (-not $LogPath) { return }
+    Get-Content -LiteralPath $LogPath -Tail 150 -ErrorAction SilentlyContinue |
+        Where-Object { $_ -match '\b(error|warning|download\w*|Windows Update|WSUS|staging|staged|InstallCapability|ResolveSource)\b' -and $Seen.Add($_) } |
+        Select-Object -Last 5 |
+        ForEach-Object { Write-Host "[DISM log] $_" }
+}
+
 function Invoke-JindaDismInstallWithProgress {
-    param([string]$Executable, [string[]]$Arguments, [string]$Activity)
+    param([string]$Executable, [string[]]$Arguments, [string]$Activity, [string]$LogPath)
 
     $startInfo = [Diagnostics.ProcessStartInfo]::new()
     $startInfo.FileName = $Executable
@@ -746,27 +785,31 @@ function Invoke-JindaDismInstallWithProgress {
         if (-not $process.Start()) { throw "Could not start $Executable." }
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $output = [Collections.Generic.List[string]]::new()
-        $readError = $process.StandardError.ReadToEndAsync()
-        $readLine = $process.StandardOutput.ReadLineAsync()
+        $seen = [Collections.Generic.HashSet[string]]::new()
+        $readers = @($process.StandardOutput, $process.StandardError)
+        $pending = @($readers[0].ReadLineAsync(), $readers[1].ReadLineAsync())
         $percent = $null
         $lastPercent = $null
         $lastReported = -5
+        $nextLogRead = 0
 
-        while ($readLine -or -not $process.HasExited) {
-            if (-not $readLine) {
+        while ($pending[0] -or $pending[1] -or -not $process.HasExited) {
+            if (-not ($pending[0] -or $pending[1])) {
                 $null = $process.WaitForExit(250)
-            } elseif ($readLine.Wait(250)) {
-                $line = $readLine.Result
-                if ($null -eq $line) {
-                    $readLine = $null
-                } else {
-                    if ($line -match '\[[= \t]*(\d{1,3})(?:[.,]\d+)?%[= \t]*\]' -and [int]$Matches[1] -le 100) {
-                        $percent = [int]$Matches[1]
-                    } else {
-                        $output.Add($line)
-                    }
-                    $readLine = $process.StandardOutput.ReadLineAsync()
+            }
+            for ($stream = 0; $stream -lt $readers.Count; $stream++) {
+                if (-not $pending[$stream] -or -not $pending[$stream].Wait(125)) { continue }
+                $line = $pending[$stream].Result
+                $pending[$stream] = $null
+                if ($null -eq $line) { continue }
+
+                if ($stream -eq 0 -and $line -match '\[[= \t]*(\d{1,3})(?:[.,]\d+)?%[= \t]*\]' -and [int]$Matches[1] -le 100) {
+                    $percent = [int]$Matches[1]
+                } elseif ($line.Trim()) {
+                    $output.Add($line)
+                    Write-Host "[DISM] $line"
                 }
+                $pending[$stream] = $readers[$stream].ReadLineAsync()
             }
 
             $seconds = [int][Math]::Floor($timer.Elapsed.TotalSeconds)
@@ -776,10 +819,13 @@ function Invoke-JindaDismInstallWithProgress {
                 $lastReported = $seconds
                 $lastPercent = $percent
             }
+            if ($seconds -ge $nextLogRead) {
+                Write-JindaDismLogUpdates -LogPath $LogPath -Seen $seen
+                $nextLogRead = $seconds + 5
+            }
         }
 
-        $errors = $readError.GetAwaiter().GetResult()
-        if ($errors) { $output.Add($errors.TrimEnd()) }
+        Write-JindaDismLogUpdates -LogPath $LogPath -Seen $seen
         return [pscustomobject]@{
             ExitCode = $process.ExitCode
             Output = $output.ToArray()
@@ -795,34 +841,28 @@ function Invoke-JindaDismOpenSSHCapability {
     $dism = Join-Path $env:WINDIR "$systemDirectory\dism.exe"
     if (-not (Test-Path -LiteralPath $dism -PathType Leaf)) { throw "Windows DISM executable is missing: $dism" }
     $operation = if ($Add) { '/Add-Capability' } else { '/Get-CapabilityInfo' }
-    $arguments = @('/Online', '/English', '/NoRestart', $operation, "/CapabilityName:$Name")
+    $component = if ($Name -like 'OpenSSH.Server*') { 'OpenSSH Server' } else { 'OpenSSH Client' }
+    $activity = if ($Add) { "Install $component" } else { "Check $component capability" }
+    $logFolder = Join-Path $env:LOCALAPPDATA 'JindaOperations\Logs'
+    $logPath = Join-Path $logFolder "openssh-dism-$([guid]::NewGuid().ToString('N')).log"
+    $arguments = @('/Online', '/English', '/NoRestart', $operation, "/CapabilityName:$Name", '/LogLevel:4', "/LogPath:$logPath")
     Write-Host "[START] OpenSSH: dism.exe $($arguments -join ' ')"
 
-    if ($Add) {
-        $component = if ($Name -like 'OpenSSH.Server*') { 'OpenSSH Server' } else { 'OpenSSH Client' }
-        $run = Invoke-JindaDismInstallWithProgress -Executable $dism -Arguments $arguments -Activity "Install $component"
-        $output = $run.Output
-        $code = $run.ExitCode
-    } else {
-        $PSNativeCommandUseErrorActionPreference = $false
-        $ErrorActionPreference = 'Continue'
-        $global:LASTEXITCODE = $null
-        $output = @(& $dism @arguments 2>&1)
-        $code = $global:LASTEXITCODE
-    }
+    $run = Invoke-JindaDismInstallWithProgress -Executable $dism -Arguments $arguments -Activity $activity -LogPath $logPath
+    $code = $run.ExitCode
     if ($code -ne 0 -and -not ($Add -and $code -eq 3010)) {
-        $output | Out-Host
-        throw "OpenSSH: dism.exe $operation failed for $Name (exit code $code). See %WINDIR%\Logs\DISM\dism.log."
+        throw "OpenSSH: dism.exe $operation failed for $Name (exit code $code after $($run.Elapsed)). Log: $logPath"
     }
     if ($Add) {
         Write-Host "[DONE] DISM finished installing $component in $($run.Elapsed) (exit code $code)."
         return [pscustomobject]@{ RestartNeeded = $code -eq 3010 }
     }
-    if (($output -join "`n") -notmatch '(?im)^[ \t]*State[ \t]*:[ \t]*(\S[^\r\n]*)') {
-        $output | Out-Host
-        throw "OpenSSH: dism.exe did not report the state of $Name."
+    if (($run.Output -join "`n") -notmatch '(?im)^[ \t]*State[ \t]*:[ \t]*(\S[^\r\n]*)') {
+        throw "OpenSSH: dism.exe did not report the state of $Name. Log: $logPath"
     }
-    return [pscustomobject]@{ State = $Matches[1] -replace '\s', '' }
+    $state = $Matches[1] -replace '\s', ''
+    Write-Host "[DONE] $activity finished in $($run.Elapsed) (state: $state)."
+    return [pscustomobject]@{ State = $state }
 }
 
 function Invoke-JindaOpenSSHCapability {
@@ -831,7 +871,13 @@ function Invoke-JindaOpenSSHCapability {
     if (-not $UseDism.Value) {
         $command = if ($Add) { 'Add-WindowsCapability' } else { 'Get-WindowsCapability' }
         Write-Host "[START] OpenSSH: $command -Online -Name $Name"
-        try { return & $command -Online -Name $Name -ErrorAction Stop }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        try {
+            $result = & $command -Online -Name $Name -Verbose -ErrorAction Stop
+            $status = if ($Add) { "restart required: $($result.RestartNeeded)" } else { "state: $($result.State)" }
+            Write-Host "[DONE] OpenSSH: $command for $Name ($status) in $($timer.Elapsed.ToString('hh\:mm\:ss'))."
+            return $result
+        }
         catch {
             $exception = $_.Exception
             while ($exception -and $exception.HResult -ne 0x80040154) { $exception = $exception.InnerException }
@@ -867,7 +913,10 @@ function Install-JindaOpenSSH {
         Get-JindaOpenSSHLan -Address $LanIPAddress
     }
     $restartNeeded = $false
-    $useDism = $false
+    $useDism = (Get-JindaCurrentPowerShell) -match '[\\/]WindowsApps[\\/]'
+    if ($useDism) {
+        Write-Host '[INFO] OpenSSH: using Windows dism.exe directly from Store PowerShell to avoid capability cmdlet registration errors.'
+    }
     foreach ($name in @('OpenSSH.Client~~~~0.0.1.0', 'OpenSSH.Server~~~~0.0.1.0')) {
         $capability = Invoke-JindaOpenSSHCapability -Name $name -UseDism ([ref]$useDism)
         if (-not $capability) { throw "Windows does not offer the required capability: $name" }

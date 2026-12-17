@@ -1,8 +1,9 @@
 # Auteur oorspronkelijke versie: Onbekend
 # Datum aanmaak: 2026-11-08
-# Laatste wijziging: 2026-12-16
+# Laatste wijziging: 2026-12-17
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Test live DISM-uitvoer en de directe route vanuit Store-PowerShell - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de DISM-voortgang bij stilte en percentages, plus fout- en herstartcodes - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de DISM-uitwijkroute, gedeeltelijke installatie en herstartmelding - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de consolemelding op de falende OpenSSH-capabilitycheck - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -35,11 +36,17 @@ Describe 'DISM installation progress' {
         }
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child.ToString()))
         $shell = (Get-Process -Id $PID).Path
-        $result = Invoke-JindaDismInstallWithProgress -Executable $shell -Arguments @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) -Activity 'Install OpenSSH Server'
+        $logPath = Join-Path $TestDrive 'dism.log'
+        Set-Content -LiteralPath $logPath -Value @('Resolving source through Windows Update', 'Unrelated debug trace')
+        $result = Invoke-JindaDismInstallWithProgress -Executable $shell -Arguments @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) -Activity 'Install OpenSSH Server' -LogPath $logPath
 
         $console = $script:progressLines -join [Environment]::NewLine
         $console | Should Match '\[PROGRESS\] Install OpenSSH Server \[[>-]+\] working \| 00:00:0[5-9] elapsed'
         $console | Should Match '\[========------------\] 42% \| \d\d:\d\d:\d\d elapsed'
+        $console | Should Match '\[DISM\] Installing capability'
+        $console | Should Match '\[DISM\] DISM diagnostic output'
+        @($script:progressLines -like '[[]DISM log] *Windows Update').Count | Should Be 1
+        $console | Should Not Match 'Unrelated debug trace'
         $result.ExitCode | Should Be 3010
         ($result.Output -join ' ') | Should Match 'Installing capability'
         ($result.Output -join ' ') | Should Match 'DISM diagnostic output'
@@ -87,6 +94,7 @@ Describe 'Windows OpenSSH installation and local subnet access' {
             PrimaryStatus = [uint16]1; EnforcementStatus = [uint16[]]@(1)
         }
         Mock Get-NetIPAddress { $script:sshAddresses }
+        Mock Get-JindaCurrentPowerShell { 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' }
         Mock Get-WindowsCapability { [pscustomobject]@{ State = $script:sshStates[$Name] } }
         Mock Add-WindowsCapability {
             $script:sshStates[$Name] = 'Installed'
@@ -177,6 +185,15 @@ Describe 'Windows OpenSSH installation and local subnet access' {
         Assert-MockCalled Start-Service -Times 1 -Exactly -Scope It
     }
 
+    It 'uses native DISM with a diagnostic log from the start in Store PowerShell' {
+        Mock Get-JindaCurrentPowerShell { 'C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.1.0_x64\pwsh.exe' }
+        Install-JindaOpenSSH | Should Be $false
+        $script:sshDismCalls.Count | Should Be 6
+        $script:sshDismCalls[0] | Should Match '/Get-CapabilityInfo .* /LogLevel:4 /LogPath:.*openssh-dism-'
+        Assert-MockCalled Get-WindowsCapability -Times 0 -Exactly -Scope It
+        Assert-MockCalled Add-WindowsCapability -Times 0 -Exactly -Scope It
+    }
+
     It 'propagates DISM exit code 3010 and delays sshd activation' {
         Mock Get-WindowsCapability { throw 'Class not registered' }
         $script:sshDismRestart = $true
@@ -198,7 +215,7 @@ Describe 'Windows OpenSSH installation and local subnet access' {
         Mock Get-WindowsCapability { throw 'Class not registered' }
         Mock Invoke-JindaDismInstallWithProgress {
             [pscustomobject]@{ ExitCode = 87; Output = @('DISM install diagnostics'); Elapsed = '00:00:03' }
-        }
+        } -ParameterFilter { $Arguments -contains '/Add-Capability' }
         { Install-JindaOpenSSH } | Should Throw 'dism.exe /Add-Capability failed'
         Assert-MockCalled Set-NetFirewallRule -Times 0 -Exactly -Scope It
         Assert-MockCalled Start-Service -Times 0 -Exactly -Scope It
