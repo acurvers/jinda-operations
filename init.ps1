@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Configureer het lokale salon-account zonder Windows-wachtwoord - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Bied een lokaal salon-account met automatisch aanmelden en de Jinda-agenda in Chrome aan - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Toon de gevonden PowerShell 7-installatie in de installatievraag - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Toon releasekanaal en installatietype in de PowerShell 7-installatievraag - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -1249,7 +1250,6 @@ function Initialize-JindaSalonAutoLogonType {
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-using System.Security;
 
 public static class JindaSalonAutoLogon {
     [StructLayout(LayoutKind.Sequential)]
@@ -1266,32 +1266,46 @@ public static class JindaSalonAutoLogon {
         public IntPtr SecurityDescriptor, SecurityQualityOfService;
     }
 
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool LogonUser(string user, string domain, IntPtr password,
-        int logonType, int provider, out IntPtr token);
-    [DllImport("kernel32.dll")]
-    private static extern bool CloseHandle(IntPtr handle);
     [DllImport("advapi32.dll")]
     private static extern uint LsaOpenPolicy(IntPtr system, ref ObjectAttributes attributes,
         uint access, out IntPtr handle);
     [DllImport("advapi32.dll")]
-    private static extern uint LsaStorePrivateData(IntPtr handle, ref LsaString name, ref LsaString data);
+    private static extern uint LsaStorePrivateData(IntPtr handle, ref LsaString name, IntPtr data);
     [DllImport("advapi32.dll")]
     private static extern uint LsaClose(IntPtr handle);
     [DllImport("advapi32.dll")]
     private static extern int LsaNtStatusToWinError(uint status);
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaAddAccountRights(IntPtr handle, byte[] sid, LsaString[] rights, uint count);
 
-    public static void Store(string user, string machine, SecureString password) {
-        const uint createSecret = 0x20;
-        const int interactive = 2;
-        const string key = "DefaultPassword";
-        IntPtr secret = IntPtr.Zero, name = IntPtr.Zero, policy = IntPtr.Zero;
+    public static void RestrictToConsole(byte[] sid) {
+        const uint createAccountAndLookupNames = 0x810;
+        var attributes = new ObjectAttributes { Length = Marshal.SizeOf(typeof(ObjectAttributes)) };
+        IntPtr policy;
+        uint status = LsaOpenPolicy(IntPtr.Zero, ref attributes, createAccountAndLookupNames, out policy);
+        if (status != 0) throw new Win32Exception(LsaNtStatusToWinError(status));
+        var names = new[] { "SeDenyNetworkLogonRight", "SeDenyRemoteInteractiveLogonRight" };
+        var rights = new LsaString[names.Length];
         try {
-            secret = Marshal.SecureStringToGlobalAllocUnicode(password);
-            IntPtr token;
-            if (!LogonUser(user, machine, secret, interactive, 0, out token))
-                throw new Win32Exception(Marshal.GetLastWin32Error());
-            CloseHandle(token);
+            for (int i = 0; i < names.Length; i++) {
+                rights[i].Buffer = Marshal.StringToHGlobalUni(names[i]);
+                rights[i].Length = (ushort)(names[i].Length * 2);
+                rights[i].MaximumLength = (ushort)((names[i].Length + 1) * 2);
+            }
+            status = LsaAddAccountRights(policy, sid, rights, (uint)rights.Length);
+            if (status != 0) throw new Win32Exception(LsaNtStatusToWinError(status));
+        } finally {
+            foreach (var right in rights) if (right.Buffer != IntPtr.Zero) Marshal.FreeHGlobal(right.Buffer);
+            LsaClose(policy);
+        }
+    }
+
+    public static void ClearStoredPassword() {
+        const uint createSecret = 0x20;
+        const uint objectNameNotFound = 0xC0000034;
+        const string key = "DefaultPassword";
+        IntPtr name = IntPtr.Zero, policy = IntPtr.Zero;
+        try {
             var attributes = new ObjectAttributes { Length = Marshal.SizeOf(typeof(ObjectAttributes)) };
             uint status = LsaOpenPolicy(IntPtr.Zero, ref attributes, createSecret, out policy);
             if (status != 0) throw new Win32Exception(LsaNtStatusToWinError(status));
@@ -1299,15 +1313,11 @@ public static class JindaSalonAutoLogon {
             var secretName = new LsaString {
                 Buffer = name, Length = (ushort)(key.Length * 2), MaximumLength = (ushort)((key.Length + 1) * 2)
             };
-            var secretData = new LsaString {
-                Buffer = secret, Length = (ushort)(password.Length * 2), MaximumLength = (ushort)((password.Length + 1) * 2)
-            };
-            status = LsaStorePrivateData(policy, ref secretName, ref secretData);
-            if (status != 0) throw new Win32Exception(LsaNtStatusToWinError(status));
+            status = LsaStorePrivateData(policy, ref secretName, IntPtr.Zero);
+            if (status != 0 && status != objectNameNotFound) throw new Win32Exception(LsaNtStatusToWinError(status));
         } finally {
             if (policy != IntPtr.Zero) LsaClose(policy);
             if (name != IntPtr.Zero) Marshal.FreeHGlobal(name);
-            if (secret != IntPtr.Zero) Marshal.ZeroFreeGlobalAllocUnicode(secret);
         }
     }
 }
@@ -1317,7 +1327,6 @@ public static class JindaSalonAutoLogon {
 function Set-JindaSalonCalendar {
     $ErrorActionPreference = 'Stop'
     if (-not (Test-JindaAdministrator)) { throw 'Salon calendar setup requires administrator privileges.' }
-    if (-not (Test-JindaInteractiveConsole)) { throw 'Run this step from an interactive Windows console to enter the local salon password.' }
     $chrome = foreach ($root in @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Select-Object -Unique) {
         if (-not $root) { continue }
         $candidate = Join-Path $root 'Google\Chrome\Application\chrome.exe'
@@ -1333,26 +1342,24 @@ function Set-JindaSalonCalendar {
     }
 
     $account = Get-LocalUser -Name salon -ErrorAction SilentlyContinue
+    $newAccount = -not $account
     if ($account) {
         if (-not $account.Enabled) { throw 'The existing local salon account is disabled.' }
         $administratorGroup = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
         if ($account.SID -in (Get-LocalGroupMember -SID $administratorGroup).SID) {
             throw 'The existing salon account is an administrator. Automatic sign-in requires a standard account.'
         }
+    } else {
+        $account = New-LocalUser -Name salon -NoPassword -Disabled -Description 'Jinda calendar desktop account'
+        $users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+        if ($account.SID -notin (Get-LocalGroupMember -SID $users).SID) {
+            Add-LocalGroupMember -SID $users -Member $account
+        }
     }
     Initialize-JindaSalonAutoLogonType
-    $password = Read-Host 'Enter the Windows password for the local salon account (choose one if the account is new)' -AsSecureString
-    try {
-        if (-not $password.Length) { throw 'The local salon account needs a password.' }
-        if (-not $account) {
-            $account = New-LocalUser -Name salon -Password $password -Description 'Jinda calendar desktop account' -PasswordNeverExpires
-            $users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
-            if ($account.SID -notin (Get-LocalGroupMember -SID $users).SID) {
-                Add-LocalGroupMember -SID $users -Member $account
-            }
-        }
-        [JindaSalonAutoLogon]::Store('salon', $env:COMPUTERNAME, $password)
-    } finally { $password.Dispose() }
+    $sidBytes = [byte[]]::new($account.SID.BinaryLength)
+    $account.SID.GetBinaryForm($sidBytes, 0)
+    [JindaSalonAutoLogon]::RestrictToConsole($sidBytes)
 
     $user = "$env:COMPUTERNAME\salon"
     $calendar = 'https://jinda-massage.nl/wp-admin/admin.php?page=wpamelia-calendar#/calendar'
@@ -1362,9 +1369,17 @@ function Set-JindaSalonCalendar {
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([timespan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskName 'Jinda Salon Calendar' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
+    # Explicitly set the empty password so Winlogon does not require a change at first sign-in.
+    $accountEntry = [ADSI]"WinNT://$env:COMPUTERNAME/salon,user"
+    try { $accountEntry.Invoke('SetPassword', @('')) | Out-Null }
+    finally { $accountEntry.Dispose() }
+    [JindaSalonAutoLogon]::ClearStoredPassword()
     Set-ItemProperty -LiteralPath $winlogon -Name DefaultUserName -Value 'salon' -Type String
     Set-ItemProperty -LiteralPath $winlogon -Name DefaultDomainName -Value $env:COMPUTERNAME -Type String
-    Remove-ItemProperty -LiteralPath $winlogon -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue
+    Remove-ItemProperty -LiteralPath $winlogon -Name AutoLogonCount -ErrorAction SilentlyContinue
+    # Winlogon requires a DefaultPassword entry for AutoAdminLogon, even for an empty password.
+    Set-ItemProperty -LiteralPath $winlogon -Name DefaultPassword -Value '' -Type String
+    if ($newAccount) { Enable-LocalUser -SID $account.SID }
     Set-ItemProperty -LiteralPath $winlogon -Name AutoAdminLogon -Value '1' -Type String
     Write-Host 'At the next Windows startup, salon signs in and opens the Jinda calendar in Chrome. Sign in to Jinda in Chrome once.'
 }
@@ -1445,7 +1460,7 @@ function Get-JindaSetupOptions {
     Read-JindaSetupChoice $options KeepPcOnline 'Keep the PC awake on AC power?' -Choice $KeepPcOnline
     Read-JindaSetupChoice $options RemoveStorePowerShell7 'Remove the PowerShell 7 Store app for all users after verifying the system-wide 7.6 LTS MSI?' -Choice $RemoveStorePowerShell7
     if ($IncludeStartup -and -not $options.OnlyStep) {
-        Read-JindaSetupChoice $options ConfigureSalonCalendar 'Set up the local salon account to sign in automatically and open the Jinda calendar in Chrome?' -Choice $ConfigureSalonCalendar
+        Read-JindaSetupChoice $options ConfigureSalonCalendar 'Set up the local salon account without a password to sign in automatically and open the Jinda calendar in Chrome?' -Choice $ConfigureSalonCalendar
         Read-JindaSetupChoice $options InstallRemoteComputerId 'Show the computer name at the bottom right and start Remote Computer ID at sign-in for this Windows account?' -Choice $InstallRemoteComputerId
         if (-not $options.OnlyStep -and (Test-JindaDesktopSession)) {
             Read-JindaSetupChoice $options OpenWin11Debloat 'Open the interactive Win11Debloat tool in a separate window?'
@@ -1949,7 +1964,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.17.0 | Last modified: 2026-12-17 11:01:00 +01:00'
+    $build = 'Jinda init 1.17.1 | Last modified: 2026-12-17 11:14:30 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false
