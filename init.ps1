@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Toon de gevonden PowerShell 7-installatie in de installatievraag - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Toon releasekanaal en installatietype in de PowerShell 7-installatievraag - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Controleer het DS218-apparaatcredential vóór Tailscale-voorbereiding - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Toon de actieve PowerShell-versie bij de keuze om PowerShell 7 te installeren - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -1289,7 +1290,15 @@ function Get-JindaSetupOptions {
         Read-JindaSetupChoice $options CloseVSCodeForUpdate 'Stop VS Code if needed for update?' -Choice $CloseVSCodeForUpdate -Default $true
     }
     Read-JindaSetupChoice $options InstallOptionalApps 'Install optional apps?' -Choice $InstallOptionalApps
-    Read-JindaSetupChoice $options InstallPowerShell7 "Install or update PowerShell 7? [$(Get-JindaPowerShellRuntimeDescription)]" -Choice $InstallPowerShell7
+    $powerShellPrompt = 'Install or update PowerShell 7?'
+    if (-not $options.OnlyStep -and $InstallPowerShell7 -eq 'Ask') {
+        $installed = Get-JindaPowerShellCandidates | Sort-Object Version -Descending | Select-Object -First 1
+        $description = if ($installed) {
+            Get-JindaPowerShellRuntimeDescription -Version $installed.Version -Path $installed.Path
+        } else { 'PowerShell 7 not detected' }
+        $powerShellPrompt += " [$description]"
+    }
+    Read-JindaSetupChoice $options InstallPowerShell7 $powerShellPrompt -Choice $InstallPowerShell7
     Read-JindaSetupChoice $options InstallProjectionPlayers 'Install projection players?' -Choice $InstallProjectionPlayers
     if ($options.InstallProjectionPlayers) {
         Read-JindaSetupChoice $options InstallYodeck 'Install Yodeck Player?' -Choice $InstallYodeck -WithinGroup InstallProjectionPlayers
@@ -1806,7 +1815,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.16.4 | Last modified: 2026-12-17 10:10:15 +01:00'
+    $build = 'Jinda init 1.16.5 | Last modified: 2026-12-17 10:11:10 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false
