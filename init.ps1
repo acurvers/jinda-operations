@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Toon ook de beheerde wifi-SSH-regel van Heesch in het toegangsoverzicht - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Configureer het lokale salon-account zonder Windows-wachtwoord - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Bied een lokaal salon-account met automatisch aanmelden en de Jinda-agenda in Chrome aan - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Toon de gevonden PowerShell 7-installatie in de installatievraag - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -1665,7 +1666,7 @@ function Write-JindaRemoteAccessSummary {
     try {
         $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -ErrorAction Stop |
             Where-Object { $_.Name -like 'RemoteDesktop*' -or $_.Name -like 'WINRM-*' -or
-                $_.Name -in @('OpenSSH-Server-In-TCP', 'Jinda-LAN-WireGuard-ICMPv4-In') } | Sort-Object Name)
+                $_.Name -in @('OpenSSH-Server-In-TCP', 'Jinda-LAN-WireGuard-ICMPv4-In', 'Jinda-Heesch-WiFi-SSH') } | Sort-Object Name)
         if (-not $rules.Count) { Write-Host '  No matching inbound rules found.' }
         foreach ($rule in $rules) {
             $enforcement = $rule.EnforcementStatus -join ', '
@@ -1964,7 +1965,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.17.1 | Last modified: 2026-12-17 11:14:30 +01:00'
+    $build = 'Jinda init 1.17.2 | Last modified: 2026-12-17 15:45:51 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false

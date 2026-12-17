@@ -3,6 +3,7 @@
 # Laatste wijziging: 2026-12-17
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Test de aparte WireGuard-SSH-regel op een tweede Heesch-wifi-interface - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Test live DISM-uitvoer en de directe route vanuit Store-PowerShell - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de DISM-voortgang bij stilte en percentages, plus fout- en herstartcodes - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de DISM-uitwijkroute, gedeeltelijke installatie en herstartmelding - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -94,6 +95,7 @@ Describe 'Windows OpenSSH installation and local subnet access' {
             PrimaryStatus = [uint16]1; EnforcementStatus = [uint16[]]@(1)
         }
         Mock Get-NetIPAddress { $script:sshAddresses }
+        Mock Get-NetAdapter {}
         Mock Get-JindaCurrentPowerShell { 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' }
         Mock Get-WindowsCapability { [pscustomobject]@{ State = $script:sshStates[$Name] } }
         Mock Add-WindowsCapability {
@@ -306,6 +308,28 @@ Describe 'Windows OpenSSH installation and local subnet access' {
         ((Get-JindaOpenSSHLan).RemoteAddresses -join ',') | Should Be '192.168.0.0/24,10.6.0.0/24'
         $script:sshAddresses[0].IPAddress = '192.168.0.82'
         ((Get-JindaOpenSSHLan).RemoteAddresses -join ',') | Should Be '192.168.0.0/24'
+    }
+
+    It 'adds Wi-Fi SSH on Heesch while retaining the primary Ethernet rule' {
+        $script:sshAddresses[0].IPAddress = '192.168.52.44'
+        $script:sshAddresses[0].PrefixLength = 24
+        $script:sshAddresses += [pscustomobject]@{
+            IPAddress = '192.168.52.124'; PrefixLength = 24; InterfaceAlias = 'Wi-Fi'; AddressState = 'Preferred'
+        }
+        Mock Get-NetAdapter { [pscustomobject]@{ ifIndex = 20; Status = 'Up'; NdisPhysicalMedium = 9 } }
+        Mock Get-NetIPAddress { $script:sshAddresses[1] } -ParameterFilter { $InterfaceIndex -contains 20 }
+        Mock Get-NetFirewallAddressFilter {
+            [pscustomobject]@{ LocalAddress = '192.168.52.44'; RemoteAddress = @('192.168.52.0/24', '10.6.0.0/24') }
+        }
+        Install-JindaOpenSSH -LanIPAddress '192.168.52.44' | Should Be $false
+        Assert-MockCalled Set-NetFirewallRule -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Name -eq 'Jinda-Heesch-WiFi-SSH' -and $LocalPort -eq 22 -and $LocalAddress -eq '192.168.52.124' -and
+            $InterfaceAlias.Count -eq 1 -and $InterfaceAlias[0].IsMatch('Wi-Fi') -and
+            ($RemoteAddress -join ',') -eq '192.168.52.40,10.6.0.0/24'
+        }
+        Assert-MockCalled Set-NetFirewallRule -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Name -eq 'OpenSSH-Server-In-TCP' -and $LocalAddress -eq '192.168.52.44'
+        }
     }
 
     It 'reports a Windows restart requirement and postpones service activation' {

@@ -4,6 +4,7 @@
 # Laatste wijziging: 2026-12-17
 # Oorspronkelijke AI-chatnaam en chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Sta WireGuard-SSH toe op een tweede wifi-interface in Heesch - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Toon bij start de PowerShell-versie, het releasekanaal en het installatietype - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Toon live OpenSSH-servicingmeldingen en gebruik direct DISM vanuit Store-PowerShell - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Selecteer voor WinRM het geregistreerde MSI-pakket van PowerShell 7.6 LTS en deel de voortgangsweergave - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -530,6 +531,38 @@ function Get-JindaOpenSSHLan {
     }
 }
 
+function Set-JindaHeeschWifiOpenSSHRule {
+    param([string]$PrimaryAddress)
+
+    if ($PrimaryAddress -notlike '192.168.52.*') { return }
+    $wifiIndexes = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object {
+        $_.Status -eq 'Up' -and $_.NdisPhysicalMedium -in @(1, 9)
+    } | Select-Object -ExpandProperty ifIndex)
+    if (-not $wifiIndexes.Count) { return }
+    $wifi = @(Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex $wifiIndexes -ErrorAction SilentlyContinue | Where-Object {
+        $_.IPAddress -like '192.168.52.*' -and $_.AddressState -eq 'Preferred' -and $_.IPAddress -ne $PrimaryAddress
+    })
+    if ($wifi.Count -ne 1) {
+        if ($wifi.Count -gt 1) { Write-Warning 'Multiple Heesch Wi-Fi addresses found. The additional SSH rule was skipped.' }
+        return
+    }
+
+    $name = 'Jinda-Heesch-WiFi-SSH'
+    $scope = @{
+        PolicyStore = 'PersistentStore'; Enabled = 'True'; Direction = 'Inbound'; Action = 'Allow'
+        Protocol = 'TCP'; LocalPort = 22; Profile = 'Any'; EdgeTraversalPolicy = 'Block'
+        LocalAddress = $wifi[0].IPAddress; RemoteAddress = @('192.168.52.40', '10.6.0.0/24')
+        InterfaceAlias = [Management.Automation.WildcardPattern]::Escape($wifi[0].InterfaceAlias)
+    }
+    Invoke-JindaStep "OpenSSH: configure the $name rule in Windows Defender Firewall with Advanced Security on $env:COMPUTERNAME" {
+        if (Get-NetFirewallRule -Name $name -PolicyStore PersistentStore -ErrorAction SilentlyContinue) {
+            Set-NetFirewallRule -Name $name @scope -ErrorAction Stop | Out-Null
+        } else {
+            New-NetFirewallRule -Name $name -DisplayName 'Jinda Heesch Wi-Fi OpenSSH' @scope -ErrorAction Stop | Out-Null
+        }
+    }
+}
+
 function Test-JindaOpenSSHSetup {
     param([string]$RuleName, $Lan)
 
@@ -955,6 +988,7 @@ function Install-JindaOpenSSH {
             New-NetFirewallRule -Name $ruleName -DisplayName 'OpenSSH Server (sshd)' @ruleSettings -ErrorAction Stop | Out-Null
         }
     }
+    Set-JindaHeeschWifiOpenSSHRule -PrimaryAddress $lan.Address
     if ($restartNeeded) {
         Write-Warning 'OpenSSH requires a restart. Restart Windows and run setup again to finish enabling the SSH service.'
         return $true
