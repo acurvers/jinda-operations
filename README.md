@@ -26,7 +26,8 @@ voor de afsluitende accolade; standaard kiest init US-International.
 
 ## Keuzes vooraf
 
-Init controleert vóór de setupkeuzes of de DS218 via HTTPS bereikbaar is. Zo nodig
+Init controleert vóór de setupkeuzes of er een lokale uploadreferentie beschikbaar is.
+Als die aanwezig is, controleert init of de DS218 via HTTPS bereikbaar is. Zo nodig
 installeert init Tailscale en opent het de Tailscale-aanmelding.
 Een beheerder plaatst de versleutelde JindaLogs-apparaatreferentie vooraf met
 `Set-JindaMachineUploadCredential`. Bestaande versleutelde gebruikersreferenties blijven bruikbaar.

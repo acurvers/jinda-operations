@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Controleer het DS218-apparaatcredential vóór Tailscale-voorbereiding - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Toon de actieve PowerShell-versie bij de keuze om PowerShell 7 te installeren - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Toon bij start de PowerShell-versie, het releasekanaal en het installatietype - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Bied Remote Computer ID aan voor de aangemelde gebruiker met computernaam onderin en start bij aanmelden - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -875,6 +876,9 @@ function Invoke-JindaLogUploadPreparation {
     Invoke-JindaManagedScript -ScriptPath $ScriptPath -ScriptArguments @('-LogUploadStage', 'Prepare') -RuntimeReady:$RuntimeReady -LogPrefix 'init-upload' -Work {
         Write-Host $Build
         Write-Host '[START] Prepare Tailscale and HTTPS log upload to the DS218'
+        if (-not (Get-JindaUploadCredential)) {
+            throw "No DS218 upload credential is available for $env:COMPUTERNAME. An administrator can provision this device with Set-JindaMachineUploadCredential."
+        }
         if (Test-JindaLogEndpoint) {
             Write-Host 'The DS218 is reachable over HTTPS.'
             return 0
@@ -1801,7 +1805,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.16.2 | Last modified: 2026-12-17 10:06:06 +01:00'
+    $build = 'Jinda init 1.16.3 | Last modified: 2026-12-17 10:08:35 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false

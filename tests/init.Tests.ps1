@@ -5,6 +5,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Test DS218-voorbereiding zonder lokaal apparaatcredential - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Controleer de nieuwe PowerShell-opstartmelding vóór en na UAC - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Test de installatie van Remote Computer ID, het label, de integriteitscontrole en start bij aanmelden - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de volgorde van RDP, WinRM en OpenSSH en het doorgeven van de OpenSSH-herstartcode - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -851,6 +852,9 @@ Describe 'DS218 preparation worker' {
         Mock New-Item {}
         Mock Start-Transcript { $script:preparationEvents.Add('start-log') }
         Mock Initialize-JindaUploadTailscale { $script:preparationEvents.Add('tailscale'); 3010 }
+        Mock Get-JindaUploadCredential {
+            [pscredential]::new('demo-test', (ConvertTo-SecureString 'mock-password' -AsPlainText -Force))
+        }
         Mock Stop-Transcript { $script:preparationEvents.Add('close-log') }
         Mock Publish-JindaSetupLog { $script:preparationEvents.Add('publish') }
     }
@@ -868,6 +872,19 @@ Describe 'DS218 preparation worker' {
         Mock Test-JindaLogEndpoint { $true }
         Invoke-JindaLogUploadPreparation -ScriptPath 'C:\init.ps1' -Build 'test build' | Should Be 0
         ($script:preparationEvents -join ',') | Should Be 'start-log,close-log,publish'
+        Assert-MockCalled Initialize-JindaUploadTailscale -Times 0 -Exactly -Scope It
+    }
+
+    It 'reports missing provisioning before attempting Tailscale preparation' {
+        Mock Get-JindaUploadCredential {}
+        Mock Test-JindaLogEndpoint { $true }
+        Mock Write-Host {}
+        Invoke-JindaLogUploadPreparation -ScriptPath 'C:\init.ps1' -Build 'test build' | Should Be 1
+        ($script:preparationEvents -join ',') | Should Be 'start-log,close-log,publish'
+        Assert-MockCalled Write-Host -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Object -like '*Set-JindaMachineUploadCredential*'
+        }
+        Assert-MockCalled Test-JindaLogEndpoint -Times 0 -Exactly -Scope It
         Assert-MockCalled Initialize-JindaUploadTailscale -Times 0 -Exactly -Scope It
     }
 }
