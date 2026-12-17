@@ -1,10 +1,11 @@
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-16
+# Laatste wijziging: 2026-12-17
 # Doel: De Windows-setup en doorgifte van opties aan installatiescripts offline testen.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Test de installatie van Remote Computer ID, het label, de integriteitscontrole en start bij aanmelden - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de volgorde van RDP, WinRM en OpenSSH en het doorgeven van de OpenSSH-herstartcode - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de LTS-startcontrole en uitgestelde verwijdering van PowerShell 7 uit de Store - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Test de promptloze logupload en de vroege HTTPS-bereikbaarheidscontrole - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -737,6 +738,17 @@ Describe 'Initialization collects the plan before changing the desktop and prese
         Mock Invoke-JindaChildProcess { $script:relayedArguments = $ScriptArguments; $script:entryEvents.Add('elevate'); 0 }
     }
 
+    It 'installs Remote Computer ID for the original account in an exclusive run' {
+        $script:entryPlan = [pscustomobject]@{ OnlyStep = 'InstallRemoteComputerId'; InstallRemoteComputerId = $true }
+        Mock Install-JindaRemoteComputerId { $script:entryEvents.Add('computer-id') }
+        & $script:initEntry -InstallRemoteComputerId Yes
+        Assert-MockCalled Get-JindaSetupOptions -Times 1 -Exactly -Scope It -ParameterFilter { $InstallRemoteComputerId -eq 'Yes' }
+        ($script:entryEvents -join ',') | Should Be 'prepare-upload,transcript,choices,dependencies,lan,computer-id,summary,elevate'
+        Assert-MockCalled Invoke-JindaChildProcess -Times 1 -Exactly -Scope It -ParameterFilter {
+            $ScriptArguments -contains 'Publish' -and $ScriptArguments -notcontains '-SetupPlan'
+        }
+    }
+
     It 'prepares uploads before the choices, even with a legacy Tailscale No parameter' {
         & $script:initEntry -InstallTailscale No -RepairWinGet -Keyboard US
         ($script:entryEvents -join ',') | Should Be 'prepare-upload,transcript,choices,dependencies,lan,privacy,discord,pin,elevate'
@@ -1113,7 +1125,7 @@ Describe 'DS218 device provisioning without an installer prompt' {
 
 Describe 'Tailscale MSI validation' {
     It 'refuses to execute a download if the hash differs from the published checksum' {
-        Mock Save-JindaMsiWithProgress {}
+        Mock Save-JindaDownloadWithProgress {}
         Mock Get-FileHash { [pscustomobject]@{ Hash = 'invalid' } }
         Mock Invoke-JindaMsiWithProgress {}
         Mock Write-Host {}
@@ -1126,7 +1138,7 @@ Describe 'PowerShell 7.6 LTS MSI for WinRM' {
     BeforeEach {
         $script:winrmMsiInstalled = $false
         Mock Test-JindaSystemPowerShell7 { $script:winrmMsiInstalled }
-        Mock Save-JindaMsiWithProgress {}
+        Mock Save-JindaDownloadWithProgress {}
         Mock Get-FileHash {
             $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
             $hash = if ($architecture -eq 'ARM64') {'ACB5B9C62D4EE060A62421E6FB1E862707A34AE1E850F989691F0FC3477AA72B'}
@@ -1139,7 +1151,7 @@ Describe 'PowerShell 7.6 LTS MSI for WinRM' {
 
     It 'installs the verified Microsoft release for the machine and delegates WinRM configuration to the worker' {
         Install-JindaWinRMPowerShell7 | Should Be 0
-        Assert-MockCalled Save-JindaMsiWithProgress -Times 1 -Exactly -Scope It -ParameterFilter {
+        Assert-MockCalled Save-JindaDownloadWithProgress -Times 1 -Exactly -Scope It -ParameterFilter {
             $Uri.AbsoluteUri -match '^https://github\.com/PowerShell/PowerShell/releases/download/v7\.6\.11/PowerShell-7\.6\.11-win-(x64|arm64)\.msi$'
         }
         Assert-MockCalled Invoke-JindaMsiWithProgress -Times 1 -Exactly -Scope It -ParameterFilter {
@@ -1177,6 +1189,47 @@ function Invoke-JindaTailscaleCli {
 
 function Invoke-JindaTestLtsExecutable {
     $global:LASTEXITCODE = $script:ltsStartupExit
+}
+
+Describe 'Remote Computer ID installation' {
+    BeforeEach {
+        $script:previousLocalAppData = $env:LOCALAPPDATA
+        $script:previousAppData = $env:APPDATA
+        $env:LOCALAPPDATA = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $env:APPDATA = Join-Path $env:LOCALAPPDATA 'Roaming'
+        Mock Save-JindaDownloadWithProgress { Set-Content -LiteralPath $Path -Value 'fixture' }
+        Mock Get-FileHash { [pscustomobject]@{ Hash = 'A4FD897833492389BB505D1E317212DF1900247ABD4AC4C95084EE18C95D31CF' } }
+        Mock Test-Path { $true } -ParameterFilter { $LiteralPath -eq 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' }
+        Mock New-ItemProperty {}
+    }
+    AfterEach {
+        $env:LOCALAPPDATA = $script:previousLocalAppData
+        $env:APPDATA = $script:previousAppData
+    }
+
+    It 'starts at sign-in and displays only a single computer name at the bottom right' {
+        $configFolder = Join-Path $env:APPDATA 'RemoteComputerID'
+        New-Item -Path $configFolder -ItemType Directory -Force | Out-Null
+        $config = Join-Path $configFolder 'settings.ini'
+        Set-Content -LiteralPath $config -Value @('Text={USERNAME}', 'FontSize=18', 'Position=TopLeft')
+        Install-JindaRemoteComputerId
+        Install-JindaRemoteComputerId
+        $settings = Get-Content -LiteralPath $config
+        ($settings -join ',') | Should Be 'FontSize=18,Text={COMPUTERNAME},Position=BottomRight,OnlyInRemote=False,AllScreens=False,Visible=True,AutoUpdate=False'
+        $binary = Join-Path $env:LOCALAPPDATA 'Programs\RemoteComputerID\RemoteComputerID.exe'
+        (Test-Path -LiteralPath $binary -PathType Leaf) | Should Be $true
+        Assert-MockCalled Save-JindaDownloadWithProgress -Times 1 -Exactly -Scope It
+        Assert-MockCalled New-ItemProperty -Times 2 -Exactly -Scope It -ParameterFilter {
+            $Name -eq 'RemoteComputerID' -and $Value -eq ('"{0}"' -f $binary)
+        }
+    }
+
+    It 'refuses a download with the wrong checksum before setting up the app' {
+        Mock Get-FileHash { [pscustomobject]@{ Hash = 'bad' } }
+        { Install-JindaRemoteComputerId } | Should Throw 'does not match the SHA-256'
+        Assert-MockCalled New-ItemProperty -Times 0 -Exactly -Scope It
+        @(Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Programs\RemoteComputerID') -File).Count | Should Be 0
+    }
 }
 
 Describe 'PowerShell Store app removal' {

@@ -62,6 +62,11 @@ hun eigen taalinstelling.
 | Check for Windows updates? | Nee | Slaat het zoeken naar updates over |
 | Keep the PC awake on AC power? | Nee | Behoudt de energie-instellingen |
 | Remove the PowerShell 7 Store app for all users after verifying the system-wide 7.6 LTS MSI? | Nee | Laat de Store-app staan |
+| Show the computer name at the bottom right and start Remote Computer ID at sign-in for this Windows account? | Nee | Slaat Remote Computer ID over |
+
+Remote Computer ID toont vanaf de volgende aanmelding alleen de computernaam
+rechtsonder op het hoofdscherm. Deze keuze geldt voor het Windows-account dat
+setup gestart heeft. Setup gebruikt versie 1.1.6 met een vaste SHA-256.
 
 De Store-verwijderstap verifieert dat de systeembrede PowerShell 7.6 LTS start.
 Als de MSI nog ontbreekt, vraagt setup of die eerst mag worden geïnstalleerd.

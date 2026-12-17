@@ -1,11 +1,12 @@
 #Requires -Version 5.1
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-16
+# Laatste wijziging: 2026-12-17
 # Doel: Jinda-installatie en optionele Windows-configuratie starten.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Bied Remote Computer ID aan voor de aangemelde gebruiker met computernaam onderin en start bij aanmelden - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Configureer gekozen RDP en WinRM vóór de installatie van OpenSSH - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Bied verwijdering van PowerShell 7 uit de Store aan na controle van de systeembrede LTS-MSI - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Gebruik vooraf geplaatste uploadgegevens zonder prompt en controleer de HTTPS-route vóór Tailscale-aanmelding - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -91,6 +92,8 @@ Ask (default), Yes or No. Sets the mandatory Chrome Downloads folder. The questi
 Ask (default), Yes or No. Searches for available Windows updates. The question defaults to No.
 .PARAMETER RemoveStorePowerShell7
 Ask (default), Yes or No. Removes the stable Store app for all users after the system-wide PowerShell 7.6 LTS MSI passes a startup check.
+.PARAMETER InstallRemoteComputerId
+Ask (default), Yes or No. Shows the computer name at the bottom right and starts the app when the current user signs in.
 .PARAMETER KeepPcOnline
 Ask (default), Yes or No. Prevents the PC from sleeping due to inactivity on AC power. The question defaults to No.
 .PARAMETER WindowsHelloPin
@@ -136,6 +139,7 @@ param(
     [ValidateSet('Ask', 'Yes', 'No')][string]$LockChromeDownloads = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$CheckWindowsUpdates = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$RemoveStorePowerShell7 = 'Ask',
+    [ValidateSet('Ask', 'Yes', 'No')][string]$InstallRemoteComputerId = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$KeepPcOnline = 'Ask'
 )
 
@@ -642,7 +646,7 @@ function Test-JindaDesktopSession {
     return $false
 }
 
-function Save-JindaMsiWithProgress {
+function Save-JindaDownloadWithProgress {
     param([uri]$Uri, [string]$Path, [string]$Activity, [string[]]$RedirectHosts = @())
 
     Add-Type -AssemblyName System.Net.Http
@@ -745,7 +749,7 @@ function Install-JindaTailscaleClient {
     $installer = Join-Path ([IO.Path]::GetTempPath()) ('Jinda-Tailscale-' + [guid]::NewGuid().ToString('N') + '.msi')
     try {
         Write-Host "Downloading Tailscale $release ($($package.Architecture))..."
-        Save-JindaMsiWithProgress -Uri $uri -Path $installer -Activity 'Download Tailscale'
+        Save-JindaDownloadWithProgress -Uri $uri -Path $installer -Activity 'Download Tailscale'
         if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $package.Sha256) {
             throw 'The Tailscale installer does not match the published SHA-256.'
         }
@@ -1154,6 +1158,54 @@ function Write-JindaWindowsUpdateStatus {
     catch { Write-Warning "Could not read the Windows Update restart status: $($_.Exception.Message)" }
 }
 
+function Install-JindaRemoteComputerId {
+    $folder = Join-Path $env:LOCALAPPDATA 'Programs\RemoteComputerID'
+    $binary = Join-Path $folder 'RemoteComputerID.exe'
+    $sha256 = 'A4FD897833492389BB505D1E317212DF1900247ABD4AC4C95084EE18C95D31CF'
+    if (-not (Test-Path -LiteralPath $binary -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $binary -Algorithm SHA256 -ErrorAction Stop).Hash -ne $sha256) {
+        New-Item -Path $folder -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        $download = Join-Path $folder ("RemoteComputerID-{0}.download" -f [guid]::NewGuid().ToString('N'))
+        try {
+            $uri = 'https://github.com/SimonHolden/remote-computer-id/releases/download/v1.1.6/RemoteComputerID.exe'
+            Save-JindaDownloadWithProgress -Uri $uri -Path $download -Activity 'Download Remote Computer ID 1.1.6' `
+                -RedirectHosts @('release-assets.githubusercontent.com', 'objects.githubusercontent.com')
+            if ((Get-FileHash -LiteralPath $download -Algorithm SHA256 -ErrorAction Stop).Hash -ne $sha256) {
+                throw 'Remote Computer ID does not match the SHA-256 published by GitHub.'
+            }
+            if (Test-Path -LiteralPath $binary -PathType Leaf) {
+                [IO.File]::Replace($download, $binary, [NullString]::Value)
+            } else {
+                [IO.File]::Move($download, $binary)
+            }
+        } finally {
+            if (Test-Path -LiteralPath $download -PathType Leaf) {
+                Remove-Item -LiteralPath $download -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    $settingsFolder = Join-Path $env:APPDATA 'RemoteComputerID'
+    $settingsFile = Join-Path $settingsFolder 'settings.ini'
+    New-Item -Path $settingsFolder -ItemType Directory -Force -ErrorAction Stop | Out-Null
+    $settings = @()
+    if (Test-Path -LiteralPath $settingsFile -PathType Leaf) {
+        $settings = @(Get-Content -LiteralPath $settingsFile -ErrorAction Stop | Where-Object {
+            $_ -notmatch '^\s*(Text|Position|OnlyInRemote|AllScreens|Visible|AutoUpdate)\s*='
+        })
+    }
+    # A single screen prevents the app from adding a screen number to the computer name.
+    $settings += @('Text={COMPUTERNAME}', 'Position=BottomRight', 'OnlyInRemote=False',
+        'AllScreens=False', 'Visible=True', 'AutoUpdate=False')
+    Set-Content -LiteralPath $settingsFile -Value $settings -Encoding UTF8 -ErrorAction Stop
+
+    $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    if (-not (Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey -Force -ErrorAction Stop | Out-Null }
+    New-ItemProperty -LiteralPath $runKey -Name 'RemoteComputerID' -PropertyType String `
+        -Value ('"{0}"' -f $binary) -Force -ErrorAction Stop | Out-Null
+    Write-Host 'Remote Computer ID will show the computer name at the next sign-in for this Windows account.'
+}
+
 function Get-JindaSetupOptions {
     param(
         [string]$InstallApps = 'Ask', [string]$RemoteDesktop = 'Ask',
@@ -1164,7 +1216,8 @@ function Get-JindaSetupOptions {
         [string]$InstallProjectionPlayers = 'Ask', [string]$InstallYodeck = 'Ask', [string]$InstallXibo = 'Ask',
         [string]$InstallClamAV = 'Ask', [string]$LockChromeDownloads = 'Ask', [string]$CheckWindowsUpdates = 'Ask',
         [switch]$IncludeStartup, [string]$DisableRecommendationsAndOffers = 'Ask',
-        [string]$WindowsHelloPin = 'Ask', [string]$KeepPcOnline = 'Ask', [string]$RemoveStorePowerShell7 = 'Ask'
+        [string]$WindowsHelloPin = 'Ask', [string]$KeepPcOnline = 'Ask', [string]$RemoveStorePowerShell7 = 'Ask',
+        [string]$InstallRemoteComputerId = 'Ask'
     )
     $options = [pscustomobject]@{
         OnlyStep = ''; DisableRecommendationsAndOffers = $false
@@ -1174,6 +1227,7 @@ function Get-JindaSetupOptions {
         RemoteDesktop = $false; PowerShellRemoting = $false; OpenSSH = $false; RemoveBundledApps = $false
         RemoveDiscord = $false; LockChromeDownloads = $false; CheckWindowsUpdates = $false; KeepPcOnline = $false
         OpenWin11Debloat = $false; InstallWinRMPowerShell7 = $false
+        InstallRemoteComputerId = $false
         RemoveStorePowerShell7 = $false
         RegisterWinGet = $false; LanIPAddress = ''; LanInterfaceAlias = ''; LanPrefixLength = $null
     }
@@ -1220,6 +1274,7 @@ function Get-JindaSetupOptions {
     Read-JindaSetupChoice $options KeepPcOnline 'Keep the PC awake on AC power?' -Choice $KeepPcOnline
     Read-JindaSetupChoice $options RemoveStorePowerShell7 'Remove the PowerShell 7 Store app for all users after verifying the system-wide 7.6 LTS MSI?' -Choice $RemoveStorePowerShell7
     if ($IncludeStartup -and -not $options.OnlyStep) {
+        Read-JindaSetupChoice $options InstallRemoteComputerId 'Show the computer name at the bottom right and start Remote Computer ID at sign-in for this Windows account?' -Choice $InstallRemoteComputerId
         if (-not $options.OnlyStep -and (Test-JindaDesktopSession)) {
             Read-JindaSetupChoice $options OpenWin11Debloat 'Open the interactive Win11Debloat tool in a separate window?'
         }
@@ -1258,7 +1313,7 @@ function Install-JindaWinRMPowerShell7 {
     $uri = "https://github.com/PowerShell/PowerShell/releases/download/v$release/PowerShell-$release-win-$($package.Architecture).msi"
     $installer = Join-Path ([IO.Path]::GetTempPath()) ('Jinda-PowerShell-' + [guid]::NewGuid().ToString('N') + '.msi')
     try {
-        Save-JindaMsiWithProgress -Uri $uri -Path $installer -Activity "Download PowerShell $release LTS for WinRM" `
+        Save-JindaDownloadWithProgress -Uri $uri -Path $installer -Activity "Download PowerShell $release LTS for WinRM" `
             -RedirectHosts @('release-assets.githubusercontent.com', 'objects.githubusercontent.com')
         if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256 -ErrorAction Stop).Hash -ne $package.Sha256) {
             throw 'The PowerShell 7.6 LTS MSI does not match the SHA-256 published by Microsoft.'
@@ -1717,14 +1772,14 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.14.1 | Last modified: 2026-12-16 21:22:21 +01:00'
+    $build = 'Jinda init 1.16.0 | Last modified: 2026-12-17 09:48:20 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false
     $logPreparationCode = $null
     $options = $null
     $exitCode = 1
-    $userOnlySteps = @('DisableRecommendationsAndOffers', 'RemoveUserDiscord', 'WindowsHelloPin')
+    $userOnlySteps = @('DisableRecommendationsAndOffers', 'RemoveUserDiscord', 'WindowsHelloPin', 'InstallRemoteComputerId')
     try {
         if (-not $RuntimeReady -and -not $LogUploadStage) {
             Write-Host $build
@@ -1783,6 +1838,9 @@ if ($MyInvocation.InvocationName -ne '.') {
                 }
                 if ($options.WindowsHelloPin) {
                     $WindowsHelloStatus = Invoke-JindaStep 'Open Windows Hello PIN setup' { Invoke-JindaWindowsHelloPinSetup -Choice Yes }
+                }
+                if ($options.InstallRemoteComputerId) {
+                    Invoke-JindaStep 'Set up Remote Computer ID for the current Windows account' { Install-JindaRemoteComputerId }
                 }
             } finally {
                 if ($options.OnlyStep -in $userOnlySteps) { Write-JindaRemoteAccessSummary }
