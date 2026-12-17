@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-17 - Toon de actieve PowerShell-versie bij de keuze om PowerShell 7 te installeren - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Toon bij start de PowerShell-versie, het releasekanaal en het installatietype - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Bied Remote Computer ID aan voor de aangemelde gebruiker met computernaam onderin en start bij aanmelden - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-16 - Configureer gekozen RDP en WinRM vóór de installatie van OpenSSH - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -1283,7 +1284,7 @@ function Get-JindaSetupOptions {
         Read-JindaSetupChoice $options CloseVSCodeForUpdate 'Stop VS Code if needed for update?' -Choice $CloseVSCodeForUpdate -Default $true
     }
     Read-JindaSetupChoice $options InstallOptionalApps 'Install optional apps?' -Choice $InstallOptionalApps
-    Read-JindaSetupChoice $options InstallPowerShell7 'Install or update PowerShell 7?' -Choice $InstallPowerShell7
+    Read-JindaSetupChoice $options InstallPowerShell7 "Install or update PowerShell 7? [$($PSVersionTable.PSVersion)]" -Choice $InstallPowerShell7
     Read-JindaSetupChoice $options InstallProjectionPlayers 'Install projection players?' -Choice $InstallProjectionPlayers
     if ($options.InstallProjectionPlayers) {
         Read-JindaSetupChoice $options InstallYodeck 'Install Yodeck Player?' -Choice $InstallYodeck -WithinGroup InstallProjectionPlayers
@@ -1800,7 +1801,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.16.1 | Last modified: 2026-12-17 09:53:00 +01:00'
+    $build = 'Jinda init 1.16.2 | Last modified: 2026-12-17 10:06:06 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false
