@@ -46,8 +46,8 @@ eerste gebruik eenmalig aan bij Jinda in het Chrome-profiel van `salon`.
 
 **Configure as touch plan PC?** stelt het schermtoetsenbord voor `salon` in op
 **Altijd** bij tikken op een tekstveld. De actieve energie-instelling schakelt het
-scherm, slapen en sluimerstand na inactiviteit uit. Snelkoppelingen in het eigen
-bureaublad van `salon` gaan naar de submap `shortcuts`.
+scherm, slapen en sluimerstand na inactiviteit uit. Snelkoppelingen op het eigen en
+het gedeelde bureaublad gaan per bureaublad naar de submap `shortcuts`.
 Meld `salon` eerst aan en kies **O** om deze stap alleen uit te voeren. Via de
 opdrachtregel kan dit ook met `-ConfigureTouchPlanPc Only`.
 

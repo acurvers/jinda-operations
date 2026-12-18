@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-18 - Ruim ook snelkoppelingen op het gedeelde bureaublad op - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-18 - Voeg de touch-plan-pc-keuze voor schermtoetsenbord, voeding en salon-snelkoppelingen toe - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Toon ook de beheerde wifi-SSH-regel van Heesch in het toegangsoverzicht - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Configureer het lokale salon-account zonder Windows-wachtwoord - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -106,7 +107,7 @@ Ask (default), Yes or No. Shows the computer name at the bottom right and starts
 .PARAMETER KeepPcOnline
 Ask (default), Yes or No. Prevents the PC from sleeping due to inactivity on AC power. The question defaults to No.
 .PARAMETER ConfigureTouchPlanPc
-Ask (default), Yes, No or Only. Configures the touch keyboard and desktop of salon and disables idle display and sleep timeouts.
+Ask (default), Yes, No or Only. Configures the salon touch keyboard, tidies the salon and public desktops, and disables idle display and sleep timeouts.
 .PARAMETER WindowsHelloPin
 Ask (default), Yes or No. Offers to open Windows Hello setup for the signed-in desktop user.
 The question defaults to No and only appears when Windows Hello is not configured.
@@ -1412,10 +1413,22 @@ function Set-JindaTouchPlanPc {
         ($desktop.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'The salon desktop is outside its local profile or is redirected through a link.'
     }
-    $shortcutsDir = Join-Path $desktop.FullName 'shortcuts'
-    $existingFolder = Get-Item -LiteralPath $shortcutsDir -Force -ErrorAction SilentlyContinue
-    if ($existingFolder -and (-not $existingFolder.PSIsContainer -or ($existingFolder.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
-        throw 'The shortcuts destination is not a regular folder.'
+    $publicDesktopPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonDesktopDirectory)
+    if (-not $publicDesktopPath) {
+        throw 'The public desktop path could not be resolved locally.'
+    }
+    $publicDesktop = Get-Item -LiteralPath $publicDesktopPath -Force
+    if (-not $publicDesktop.PSIsContainer -or ($publicDesktop.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The public desktop is not a regular folder.'
+    }
+
+    $desktops = @($desktop.FullName, $publicDesktop.FullName) | Select-Object -Unique
+    foreach ($path in $desktops) {
+        $shortcutsDir = Join-Path $path 'shortcuts'
+        $existingFolder = Get-Item -LiteralPath $shortcutsDir -Force -ErrorAction SilentlyContinue
+        if ($existingFolder -and (-not $existingFolder.PSIsContainer -or ($existingFolder.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+            throw "The shortcuts destination is not a regular folder: $shortcutsDir"
+        }
     }
 
     $keyboard = "$userHive\Software\Microsoft\TabletTip\1.7"
@@ -1431,19 +1444,22 @@ function Set-JindaTouchPlanPc {
     }
     Write-Host 'Display, sleep and hibernation inactivity timeouts are disabled on the current power plan.'
 
-    $null = New-Item -ItemType Directory -Path $shortcutsDir -Force
-    $shortcuts = @(Get-ChildItem -LiteralPath $desktop.FullName -File -Force |
-        Where-Object Extension -in @('.lnk', '.url', '.website'))
-    foreach ($shortcut in $shortcuts) {
-        $destination = Join-Path $shortcutsDir $shortcut.Name
-        $suffix = 2
-        while (Test-Path -LiteralPath $destination) {
-            $destination = Join-Path $shortcutsDir ('{0} ({1}){2}' -f $shortcut.BaseName, $suffix, $shortcut.Extension)
-            $suffix++
+    foreach ($path in $desktops) {
+        $shortcutsDir = Join-Path $path 'shortcuts'
+        $null = New-Item -ItemType Directory -Path $shortcutsDir -Force
+        $shortcuts = @(Get-ChildItem -LiteralPath $path -File -Force |
+            Where-Object Extension -in @('.lnk', '.url', '.website'))
+        foreach ($shortcut in $shortcuts) {
+            $destination = Join-Path $shortcutsDir $shortcut.Name
+            $suffix = 2
+            while (Test-Path -LiteralPath $destination) {
+                $destination = Join-Path $shortcutsDir ('{0} ({1}){2}' -f $shortcut.BaseName, $suffix, $shortcut.Extension)
+                $suffix++
+            }
+            Move-Item -LiteralPath $shortcut.FullName -Destination $destination
         }
-        Move-Item -LiteralPath $shortcut.FullName -Destination $destination
+        Write-Host "Moved $($shortcuts.Count) desktop shortcut(s) to $shortcutsDir."
     }
-    Write-Host "Moved $($shortcuts.Count) desktop shortcut(s) to $shortcutsDir."
 }
 
 function Get-JindaSetupOptions {
@@ -2036,7 +2052,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.18.0 | Last modified: 2026-12-18 13:08:00 +01:00'
+    $build = 'Jinda init 1.18.1 | Last modified: 2026-12-18 13:42:18 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false
