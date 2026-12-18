@@ -1,11 +1,12 @@
 #Requires -Version 5.1
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-17
+# Laatste wijziging: 2026-12-18
 # Doel: Jinda-installatie en optionele Windows-configuratie starten.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-18 - Voeg de touch-plan-pc-keuze voor schermtoetsenbord, voeding en salon-snelkoppelingen toe - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Toon ook de beheerde wifi-SSH-regel van Heesch in het toegangsoverzicht - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Configureer het lokale salon-account zonder Windows-wachtwoord - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Bied een lokaal salon-account met automatisch aanmelden en de Jinda-agenda in Chrome aan - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -104,6 +105,8 @@ Ask (default), Yes or No. Removes the stable Store app for all users after the s
 Ask (default), Yes or No. Shows the computer name at the bottom right and starts the app when the current user signs in.
 .PARAMETER KeepPcOnline
 Ask (default), Yes or No. Prevents the PC from sleeping due to inactivity on AC power. The question defaults to No.
+.PARAMETER ConfigureTouchPlanPc
+Ask (default), Yes, No or Only. Configures the touch keyboard and desktop of salon and disables idle display and sleep timeouts.
 .PARAMETER WindowsHelloPin
 Ask (default), Yes or No. Offers to open Windows Hello setup for the signed-in desktop user.
 The question defaults to No and only appears when Windows Hello is not configured.
@@ -149,7 +152,8 @@ param(
     [ValidateSet('Ask', 'Yes', 'No')][string]$RemoveStorePowerShell7 = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallRemoteComputerId = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$KeepPcOnline = 'Ask',
-    [ValidateSet('Ask', 'Yes', 'No')][string]$ConfigureSalonCalendar = 'Ask'
+    [ValidateSet('Ask', 'Yes', 'No')][string]$ConfigureSalonCalendar = 'Ask',
+    [ValidateSet('Ask', 'Yes', 'No', 'Only')][string]$ConfigureTouchPlanPc = 'Ask'
 )
 
 # BEGIN shared runtime (kept identical in all entry scripts).
@@ -1385,6 +1389,63 @@ function Set-JindaSalonCalendar {
     Write-Host 'At the next Windows startup, salon signs in and opens the Jinda calendar in Chrome. Sign in to Jinda in Chrome once.'
 }
 
+function Set-JindaTouchPlanPc {
+    $ErrorActionPreference = 'Stop'
+    $salon = Get-LocalUser -Name salon
+    $profile = Get-CimInstance -ClassName Win32_UserProfile -Filter "SID='$($salon.SID.Value)'"
+    if (-not $profile -or -not $profile.Loaded -or -not $profile.LocalPath) {
+        throw 'Sign in as salon before configuring its touch keyboard and desktop.'
+    }
+
+    $userHive = "Registry::HKEY_USERS\$($salon.SID.Value)"
+    $shellFolders = Get-Item -LiteralPath "$userHive\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+    try {
+        $desktopPath = $shellFolders.GetValue('Desktop', '%USERPROFILE%\Desktop', 'DoNotExpandEnvironmentNames')
+    } finally { $shellFolders.Dispose() }
+    $desktopPath = $desktopPath.Replace('%USERPROFILE%', $profile.LocalPath)
+    if ($desktopPath -notmatch '^[a-zA-Z]:\\' -or $desktopPath.Contains('%')) {
+        throw 'The salon desktop path could not be resolved locally.'
+    }
+    $desktop = Get-Item -LiteralPath $desktopPath -Force
+    $profileRoot = [IO.Path]::GetFullPath($profile.LocalPath).TrimEnd('\') + '\'
+    if (-not $desktop.PSIsContainer -or -not $desktop.FullName.StartsWith($profileRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        ($desktop.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The salon desktop is outside its local profile or is redirected through a link.'
+    }
+    $shortcutsDir = Join-Path $desktop.FullName 'shortcuts'
+    $existingFolder = Get-Item -LiteralPath $shortcutsDir -Force -ErrorAction SilentlyContinue
+    if ($existingFolder -and (-not $existingFolder.PSIsContainer -or ($existingFolder.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+        throw 'The shortcuts destination is not a regular folder.'
+    }
+
+    $keyboard = "$userHive\Software\Microsoft\TabletTip\1.7"
+    if (-not (Test-Path -LiteralPath $keyboard)) { $null = New-Item -Path $keyboard -Force }
+    New-ItemProperty -LiteralPath $keyboard -Name TouchKeyboardTapInvoke -PropertyType DWord -Value 2 -Force | Out-Null
+    Write-Host 'Touch keyboard for salon: Always.'
+
+    $powercfg = Get-Command powercfg.exe -CommandType Application
+    foreach ($setting in @('monitor-timeout-ac', 'monitor-timeout-dc', 'standby-timeout-ac', 'standby-timeout-dc',
+        'hibernate-timeout-ac', 'hibernate-timeout-dc')) {
+        & $powercfg.Source /change $setting 0 | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "powercfg failed for $setting (exit code $LASTEXITCODE)." }
+    }
+    Write-Host 'Display, sleep and hibernation inactivity timeouts are disabled on the current power plan.'
+
+    $null = New-Item -ItemType Directory -Path $shortcutsDir -Force
+    $shortcuts = @(Get-ChildItem -LiteralPath $desktop.FullName -File -Force |
+        Where-Object Extension -in @('.lnk', '.url', '.website'))
+    foreach ($shortcut in $shortcuts) {
+        $destination = Join-Path $shortcutsDir $shortcut.Name
+        $suffix = 2
+        while (Test-Path -LiteralPath $destination) {
+            $destination = Join-Path $shortcutsDir ('{0} ({1}){2}' -f $shortcut.BaseName, $suffix, $shortcut.Extension)
+            $suffix++
+        }
+        Move-Item -LiteralPath $shortcut.FullName -Destination $destination
+    }
+    Write-Host "Moved $($shortcuts.Count) desktop shortcut(s) to $shortcutsDir."
+}
+
 function Get-JindaSetupOptions {
     param(
         [string]$InstallApps = 'Ask', [string]$RemoteDesktop = 'Ask',
@@ -1396,7 +1457,8 @@ function Get-JindaSetupOptions {
         [string]$InstallClamAV = 'Ask', [string]$LockChromeDownloads = 'Ask', [string]$CheckWindowsUpdates = 'Ask',
         [switch]$IncludeStartup, [string]$DisableRecommendationsAndOffers = 'Ask',
         [string]$WindowsHelloPin = 'Ask', [string]$KeepPcOnline = 'Ask', [string]$RemoveStorePowerShell7 = 'Ask',
-        [string]$InstallRemoteComputerId = 'Ask', [string]$ConfigureSalonCalendar = 'Ask'
+        [string]$InstallRemoteComputerId = 'Ask', [string]$ConfigureSalonCalendar = 'Ask',
+        [ValidateSet('Ask', 'Yes', 'No', 'Only')][string]$ConfigureTouchPlanPc = 'Ask'
     )
     $options = [pscustomobject]@{
         OnlyStep = ''; DisableRecommendationsAndOffers = $false
@@ -1407,10 +1469,14 @@ function Get-JindaSetupOptions {
         RemoveDiscord = $false; LockChromeDownloads = $false; CheckWindowsUpdates = $false; KeepPcOnline = $false
         OpenWin11Debloat = $false; InstallWinRMPowerShell7 = $false
         InstallRemoteComputerId = $false
-        RemoveStorePowerShell7 = $false; ConfigureSalonCalendar = $false
+        RemoveStorePowerShell7 = $false; ConfigureSalonCalendar = $false; ConfigureTouchPlanPc = $false
         RegisterWinGet = $false; LanIPAddress = ''; LanInterfaceAlias = ''; LanPrefixLength = $null
     }
     Write-Host 'Choose the setup options. Use O to run only the current step.'
+    if ($ConfigureTouchPlanPc -eq 'Only') {
+        Set-JindaOnlyStep -Options $options -Step ConfigureTouchPlanPc
+        return $options
+    }
     if ($IncludeStartup) {
         Read-JindaSetupChoice $options DisableRecommendationsAndOffers 'Turn off the six Windows Recommendations & offers settings for the current user?' -Choice $DisableRecommendationsAndOffers
         if (-not $options.OnlyStep -and $RemoveDiscord -ne 'No' -and (Test-JindaDiscordInstalled -Scope user)) {
@@ -1462,6 +1528,7 @@ function Get-JindaSetupOptions {
     Read-JindaSetupChoice $options RemoveStorePowerShell7 'Remove the PowerShell 7 Store app for all users after verifying the system-wide 7.6 LTS MSI?' -Choice $RemoveStorePowerShell7
     if ($IncludeStartup -and -not $options.OnlyStep) {
         Read-JindaSetupChoice $options ConfigureSalonCalendar 'Set up the local salon account without a password to sign in automatically and open the Jinda calendar in Chrome?' -Choice $ConfigureSalonCalendar
+        Read-JindaSetupChoice $options ConfigureTouchPlanPc 'Configure as touch plan PC?' -Choice $ConfigureTouchPlanPc
         Read-JindaSetupChoice $options InstallRemoteComputerId 'Show the computer name at the bottom right and start Remote Computer ID at sign-in for this Windows account?' -Choice $InstallRemoteComputerId
         if (-not $options.OnlyStep -and (Test-JindaDesktopSession)) {
             Read-JindaSetupChoice $options OpenWin11Debloat 'Open the interactive Win11Debloat tool in a separate window?'
@@ -1765,7 +1832,7 @@ function Invoke-JindaInitialization {
         $options.RemoveBundledApps -or $options.LockChromeDownloads -or $options.KeepPcOnline
     if ($onlyStep -and -not ($installSoftwareSelected -or $configureWindows -or $installWinRMPowerShell7 -or
         $registerExistingWinGet -or $openWin11Debloat -or $options.RemoveDiscord -or $options.CheckWindowsUpdates -or
-        $options.RemoveStorePowerShell7 -or $options.ConfigureSalonCalendar)) {
+        $options.RemoveStorePowerShell7 -or $options.ConfigureSalonCalendar -or $options.ConfigureTouchPlanPc)) {
         Write-Host 'The selected step was skipped.'
         return 0
     }
@@ -1790,6 +1857,7 @@ function Invoke-JindaInitialization {
         'Check for Windows updates' = $options.CheckWindowsUpdates
         'Keep the PC awake on AC power' = $options.KeepPcOnline
         'Configure the salon account and Chrome calendar at sign-in' = $options.ConfigureSalonCalendar
+        'Configure as touch plan PC' = $options.ConfigureTouchPlanPc
         'Register WinGet for this Windows account' = $registerExistingWinGet
         'Repair WinGet' = ($RepairWinGet -and $wingetAppsSelected -and -not $onlyStep)
     }
@@ -1887,6 +1955,9 @@ function Invoke-JindaInitialization {
     if ($options.ConfigureSalonCalendar) {
         Invoke-JindaStep 'Configure the salon account and Chrome calendar at sign-in' { Set-JindaSalonCalendar }
     }
+    if ($options.ConfigureTouchPlanPc) {
+        Invoke-JindaStep 'Configure as touch plan PC' { Set-JindaTouchPlanPc }
+    }
 
     # Let software installation and the optional bundled-app removal finish before Win11Debloat can modify apps.
     if ($openWin11Debloat -and -not $options.RemoveBundledApps) {
@@ -1965,7 +2036,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.17.2 | Last modified: 2026-12-17 15:45:51 +01:00'
+    $build = 'Jinda init 1.18.0 | Last modified: 2026-12-18 13:08:00 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false

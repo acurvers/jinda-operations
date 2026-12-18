@@ -1,10 +1,11 @@
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-17
+# Laatste wijziging: 2026-12-18
 # Doel: De Windows-setup en doorgifte van opties aan installatiescripts offline testen.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-18 - Test dat de exclusieve touch-plan-pc-keuze alleen zijn eigen configuratie uitvoert - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Test dat alleen de salonagenda wordt ingesteld bij de exclusieve setupkeuze - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Test DS218-voorbereiding zonder lokaal apparaatcredential - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Controleer de nieuwe PowerShell-opstartmelding vóór en na UAC - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -443,6 +444,15 @@ Describe 'Initialization orchestrates the two existing scripts' {
         Invoke-JindaInitialization -SetupOptions $options | Should Be 0
         $script:initLaunches.Count | Should Be 0
         Assert-MockCalled Set-JindaSalonCalendar -Times 1 -Exactly -Scope It
+        Assert-MockCalled Write-JindaWindowsUpdateStatus -Times 0 -Exactly -Scope It
+    }
+
+    It 'configures a touch plan PC without running other setup steps' {
+        Mock Set-JindaTouchPlanPc {}
+        $options = [pscustomobject]@{ OnlyStep = 'ConfigureTouchPlanPc'; ConfigureTouchPlanPc = $true }
+        Invoke-JindaInitialization -SetupOptions $options | Should Be 0
+        $script:initLaunches.Count | Should Be 0
+        Assert-MockCalled Set-JindaTouchPlanPc -Times 1 -Exactly -Scope It
         Assert-MockCalled Write-JindaWindowsUpdateStatus -Times 0 -Exactly -Scope It
     }
 

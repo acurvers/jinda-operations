@@ -44,6 +44,13 @@ Windows meldt `salon` daarna automatisch aan bij het opstarten en opent de Jinda
 als Chrome-app. Chrome moet voor alle gebruikers geïnstalleerd zijn. Meld je bij het
 eerste gebruik eenmalig aan bij Jinda in het Chrome-profiel van `salon`.
 
+**Configure as touch plan PC?** stelt het schermtoetsenbord voor `salon` in op
+**Altijd** bij tikken op een tekstveld. De actieve energie-instelling schakelt het
+scherm, slapen en sluimerstand na inactiviteit uit. Snelkoppelingen in het eigen
+bureaublad van `salon` gaan naar de submap `shortcuts`.
+Meld `salon` eerst aan en kies **O** om deze stap alleen uit te voeren. Via de
+opdrachtregel kan dit ook met `-ConfigureTouchPlanPc Only`.
+
 De eigen vragen, statusmeldingen, waarschuwingen en foutmeldingen van de drie scripts
 zijn in het Engels. Uitvoer van Windows, WinGet en andere externe programma's volgt
 hun eigen taalinstelling.

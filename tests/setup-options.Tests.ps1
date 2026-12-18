@@ -1,10 +1,11 @@
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-11-04
-# Laatste wijziging: 2026-12-17
+# Laatste wijziging: 2026-12-18
 # Doel: Opties en prompts voor de Windows-installatie testen.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-18 - Test de touch-plan-pc-keuze en exclusieve uitvoering - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Test de standaardkeuze en uitsluitende setup van de salonagenda - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Test de geïnstalleerde PowerShell 7-versie in de prompt vanuit Windows PowerShell - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Controleer de PowerShell LTS- en MSI-aanduidingen op de installatieregel - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -229,7 +230,7 @@ Describe 'Choices are collected once before unattended setup' {
         param($Answer, $Selected, $OnlyStep)
         Mock Test-JindaDesktopSession { $false }
         $script:answers.Enqueue($Answer)
-        $options = Get-JindaSetupOptions -IncludeStartup -DisableRecommendationsAndOffers Yes -InstallApps No -InstallPowerShell7 No -InstallProjectionPlayers No -InstallClamAV No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -RemoveDiscord No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No -RemoveStorePowerShell7 No -ConfigureSalonCalendar No
+        $options = Get-JindaSetupOptions -IncludeStartup -DisableRecommendationsAndOffers Yes -InstallApps No -InstallPowerShell7 No -InstallProjectionPlayers No -InstallClamAV No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -RemoveDiscord No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No -RemoveStorePowerShell7 No -ConfigureSalonCalendar No -ConfigureTouchPlanPc No
         $options.InstallRemoteComputerId | Should Be $Selected
         $options.OnlyStep | Should Be $OnlyStep
         $options.DisableRecommendationsAndOffers | Should Be (-not $Selected)
@@ -243,11 +244,28 @@ Describe 'Choices are collected once before unattended setup' {
         param($Answer, $Selected, $OnlyStep)
         Mock Test-JindaDesktopSession { $false }
         $script:answers.Enqueue($Answer)
-        $options = Get-JindaSetupOptions -IncludeStartup -DisableRecommendationsAndOffers Yes -InstallApps No -InstallPowerShell7 No -InstallProjectionPlayers No -InstallClamAV No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -RemoveDiscord No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No -RemoveStorePowerShell7 No -InstallRemoteComputerId No
+        $options = Get-JindaSetupOptions -IncludeStartup -DisableRecommendationsAndOffers Yes -InstallApps No -InstallPowerShell7 No -InstallProjectionPlayers No -InstallClamAV No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -RemoveDiscord No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No -RemoveStorePowerShell7 No -InstallRemoteComputerId No -ConfigureTouchPlanPc No
         $options.ConfigureSalonCalendar | Should Be $Selected
         $options.OnlyStep | Should Be $OnlyStep
         $options.DisableRecommendationsAndOffers | Should Be (-not $Selected)
         $script:prompts[0] | Should Match 'open the Jinda calendar in Chrome\? \[y/N/o\]$'
+    }
+
+    It 'offers the touch plan PC choice with No as the default' {
+        Mock Test-JindaDesktopSession { $false }
+        $script:answers.Enqueue('')
+        $options = Get-JindaSetupOptions -IncludeStartup -DisableRecommendationsAndOffers Yes -InstallApps No -InstallPowerShell7 No -InstallProjectionPlayers No -InstallClamAV No -RemoteDesktop No -PowerShellRemoting No -OpenSSH No -RemoveBundledApps No -RemoveDiscord No -LockChromeDownloads No -CheckWindowsUpdates No -KeepPcOnline No -RemoveStorePowerShell7 No -InstallRemoteComputerId No -ConfigureSalonCalendar No
+        $options.ConfigureTouchPlanPc | Should Be $false
+        $script:prompts[0] | Should Be 'Configure as touch plan PC? [y/N/o]'
+    }
+
+    It 'selects only the touch plan PC without any interactive prompts' {
+        $options = Get-JindaSetupOptions -IncludeStartup -ConfigureTouchPlanPc Only -InstallApps Yes -OpenSSH Yes
+        $options.OnlyStep | Should Be 'ConfigureTouchPlanPc'
+        $options.ConfigureTouchPlanPc | Should Be $true
+        $options.OpenSSH | Should Be $false
+        $options.InstallEssentialApps | Should Be $false
+        $script:prompts.Count | Should Be 0
     }
 
     It 'asks only which player to install after O at the projection group' {
