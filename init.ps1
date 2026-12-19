@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-19 - Lees afwezig Chrome-webappbeleid zonder fout bij de eerste uitvoering - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-19 - Verberg Aanbevolen in Start en open de Jinda-agenda als Chrome-webapp op touch-plan-pc’s - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-19 - Open de salonagenda in een gemaximaliseerd Chrome-venster met browserbalk, ook bij aanmelden - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-19 - Stel Chrome voor salon in op Engels en schakel vertaalmeldingen uit - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -1551,7 +1552,9 @@ function Set-JindaTouchPlanPc {
     New-ItemProperty -LiteralPath $chromePolicy -Name ApplicationLocaleValue -PropertyType String -Value 'en-US' -Force | Out-Null
     New-ItemProperty -LiteralPath $languages -Name '1' -PropertyType String -Value 'en-US' -Force | Out-Null
     $webApps = @()
-    $configuredApps = Get-ItemPropertyValue -LiteralPath $chromePolicy -Name WebAppInstallForceList -ErrorAction SilentlyContinue
+    $chromePolicyKey = Get-Item -LiteralPath $chromePolicy
+    try { $configuredApps = $chromePolicyKey.GetValue('WebAppInstallForceList') }
+    finally { $chromePolicyKey.Dispose() }
     if ($configuredApps) { $webApps = @((ConvertFrom-Json -InputObject $configuredApps -ErrorAction Stop)) }
     $calendarUrl = [uri]$launch.CalendarUrl
     $installUrl = $calendarUrl.GetLeftPart([UriPartial]::Query)
@@ -2187,7 +2190,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.19.4 | Last modified: 2026-12-19 11:12:46 +01:00'
+    $build = 'Jinda init 1.19.4 | Last modified: 2026-12-19 11:15:39 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false
