@@ -41,7 +41,7 @@ Met de optionele salonagenda-stap maak je een lokaal standaardaccount `salon` zo
 wachtwoord aan. Bij een bestaand standaardaccount `salon` maakt de stap het wachtwoord leeg.
 Windows-aanmelding via het netwerk en RDP wordt voor dit account geblokkeerd.
 Windows meldt `salon` daarna automatisch aan bij het opstarten en opent de Jinda-agenda
-in een gemaximaliseerd Chrome-venster met adresbalk en herlaadknop. Chrome moet voor
+als gemaximaliseerde Chrome-webapp. Chrome moet voor
 alle gebruikers geïnstalleerd zijn. Meld je bij het
 eerste gebruik eenmalig aan bij Jinda in het Chrome-profiel van `salon`.
 
@@ -51,7 +51,8 @@ De actieve energie-instelling schakelt het
 scherm, slapen en sluimerstand na inactiviteit uit. Snelkoppelingen op het eigen en
 het gedeelde bureaublad gaan per bureaublad naar de submap `shortcuts`.
 De taakbalk van het salon-account krijgt alleen de Jinda-agenda als pin en verbergt het zoekvak.
-De taakbalkpin en de agenda-opstarttaak openen hetzelfde gemaximaliseerde Chrome-venster met browserbalk. De indeling wordt bij de volgende aanmelding toegepast.
+De sectie Aanbevolen in Start wordt verborgen voor salon.
+De taakbalkpin en opstarttaak openen de agenda zonder adresbalk. Chrome installeert de Jinda-webapp via beleid. Als die al is geïnstalleerd in het standaardprofiel, gebruikt het script de app-ID. De indeling wordt bij de volgende aanmelding toegepast.
 Chrome gebruikt voor salon Engels (VS) voor de interface en als eerste voorkeurstaal voor websites. De vertaalfunctie is uitgeschakeld. Herstart Chrome om de interfacetaal toe te passen.
 Meld `salon` eerst aan en kies **O** om deze stap alleen uit te voeren. Via de
 opdrachtregel kan dit ook met `-ConfigureTouchPlanPc Only`.

@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-19 - Verberg Aanbevolen in Start en open de Jinda-agenda als Chrome-webapp op touch-plan-pc’s - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-19 - Open de salonagenda in een gemaximaliseerd Chrome-venster met browserbalk, ook bij aanmelden - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-19 - Stel Chrome voor salon in op Engels en schakel vertaalmeldingen uit - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-19 - Toon het pictogram voor het aanraaktoetsenbord altijd in de taakbalk - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -1335,6 +1336,8 @@ public static class JindaSalonAutoLogon {
 }
 
 function Get-JindaSalonCalendarLaunch {
+    param([string]$ProfilePath)
+
     $chrome = foreach ($root in @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Select-Object -Unique) {
         if (-not $root) { continue }
         $candidate = Join-Path $root 'Google\Chrome\Application\chrome.exe'
@@ -1343,10 +1346,18 @@ function Get-JindaSalonCalendarLaunch {
     if (-not $chrome) { throw 'Install Google Chrome for all users before setting up the salon calendar or touch plan PC.' }
 
     $calendar = 'https://jinda-massage.nl/wp-admin/admin.php?page=wpamelia-calendar#/calendar'
-    [pscustomobject]@{
-        Executable = $chrome
-        Arguments = "--start-maximized --new-window --no-first-run --no-default-browser-check `"$calendar`""
+    $appId = 'dmmcdghkhinfplpdeefocimdncmeldgc'
+    $arguments = "--start-maximized --no-first-run --no-default-browser-check --app=`"$calendar`""
+    if ($ProfilePath) {
+        $profile = Join-Path $ProfilePath 'AppData\Local\Google\Chrome\User Data\Default\Web Applications'
+        $app = Join-Path $profile "_crx_$appId"
+        if (Test-Path -LiteralPath $app -PathType Container) {
+            $arguments = "--start-maximized --profile-directory=Default --app-id=$appId"
+            $proxy = Join-Path (Split-Path -Parent $chrome) 'chrome_proxy.exe'
+            if (Test-Path -LiteralPath $proxy -PathType Leaf) { $chrome = $proxy }
+        }
     }
+    [pscustomobject]@{ Executable = $chrome; Arguments = $arguments; CalendarUrl = $calendar }
 }
 
 function Set-JindaSalonCalendarTask {
@@ -1481,10 +1492,11 @@ function Set-JindaSalonTaskbar {
     if (-not (Test-Path -LiteralPath $policy)) { $null = New-Item -Path $policy -Force }
     New-ItemProperty -LiteralPath $policy -Name StartLayoutFile -PropertyType ExpandString -Value $layoutPath -Force | Out-Null
     New-ItemProperty -LiteralPath $policy -Name LockedStartLayout -PropertyType DWord -Value 1 -Force | Out-Null
+    New-ItemProperty -LiteralPath $policy -Name HideRecommendedSection -PropertyType DWord -Value 1 -Force | Out-Null
     $search = "$hive\Software\Microsoft\Windows\CurrentVersion\Search"
     if (-not (Test-Path -LiteralPath $search)) { $null = New-Item -Path $search -Force }
     New-ItemProperty -LiteralPath $search -Name SearchboxTaskbarMode -PropertyType DWord -Value 0 -Force | Out-Null
-    Write-Host 'The salon taskbar layout contains only Jinda Calendar and hides the search box. Windows applies the layout at sign-in.'
+    Write-Host 'The salon taskbar has one Jinda Calendar pin and no search box. The Recommended section in Start is hidden. Windows applies the layout at sign-in.'
 }
 
 function Set-JindaTouchPlanPc {
@@ -1528,7 +1540,7 @@ function Set-JindaTouchPlanPc {
         }
     }
 
-    $launch = Get-JindaSalonCalendarLaunch
+    $launch = Get-JindaSalonCalendarLaunch -ProfilePath $profile.LocalPath
     Set-JindaSalonCalendarTask -Launch $launch -Sid $salon.SID.Value
     Set-JindaSalonTaskbar -ProfilePath $profile.LocalPath -Sid $salon.SID.Value -Launch $launch
 
@@ -1538,6 +1550,19 @@ function Set-JindaTouchPlanPc {
     New-ItemProperty -LiteralPath $chromePolicy -Name TranslateEnabled -PropertyType DWord -Value 0 -Force | Out-Null
     New-ItemProperty -LiteralPath $chromePolicy -Name ApplicationLocaleValue -PropertyType String -Value 'en-US' -Force | Out-Null
     New-ItemProperty -LiteralPath $languages -Name '1' -PropertyType String -Value 'en-US' -Force | Out-Null
+    $webApps = @()
+    $configuredApps = Get-ItemPropertyValue -LiteralPath $chromePolicy -Name WebAppInstallForceList -ErrorAction SilentlyContinue
+    if ($configuredApps) { $webApps = @((ConvertFrom-Json -InputObject $configuredApps -ErrorAction Stop)) }
+    $calendarUrl = [uri]$launch.CalendarUrl
+    $installUrl = $calendarUrl.GetLeftPart([UriPartial]::Query)
+    $calendarApp = $webApps | Where-Object { $_.url -in @($launch.CalendarUrl, $installUrl) } | Select-Object -First 1
+    if ($calendarApp) {
+        $calendarApp | Add-Member -NotePropertyName default_launch_container -NotePropertyValue 'window' -Force
+    } else {
+        $webApps += [pscustomobject]@{ url = $launch.CalendarUrl; default_launch_container = 'window'; fallback_app_name = 'Jinda Calendar' }
+    }
+    $webAppPolicy = ConvertTo-Json -InputObject @($webApps) -Depth 10 -Compress
+    New-ItemProperty -LiteralPath $chromePolicy -Name WebAppInstallForceList -PropertyType String -Value $webAppPolicy -Force | Out-Null
     Write-Host 'Chrome for salon: translation disabled, interface and first preferred website language set to English (US). Restart Chrome to apply the interface language.'
 
     $keyboard = "$userHive\Software\Microsoft\TabletTip\1.7"
@@ -2162,7 +2187,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.19.3 | Last modified: 2026-12-19 11:03:15 +01:00'
+    $build = 'Jinda init 1.19.4 | Last modified: 2026-12-19 11:12:46 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false
