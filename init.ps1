@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-19 - Open de salonagenda in een gemaximaliseerd Chrome-venster met browserbalk, ook bij aanmelden - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-19 - Stel Chrome voor salon in op Engels en schakel vertaalmeldingen uit - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-19 - Toon het pictogram voor het aanraaktoetsenbord altijd in de taakbalk - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-19 - Richt de taakbalk van het salon-account in met de Jinda-agenda en verberg het zoekvak - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -1344,8 +1345,30 @@ function Get-JindaSalonCalendarLaunch {
     $calendar = 'https://jinda-massage.nl/wp-admin/admin.php?page=wpamelia-calendar#/calendar'
     [pscustomobject]@{
         Executable = $chrome
-        Arguments = "--no-first-run --no-default-browser-check --app=`"$calendar`""
+        Arguments = "--start-maximized --new-window --no-first-run --no-default-browser-check `"$calendar`""
     }
+}
+
+function Set-JindaSalonCalendarTask {
+    param($Launch, [string]$Sid)
+
+    $name = 'Jinda Salon Calendar'
+    $path = '\'
+    $user = "$env:COMPUTERNAME\salon"
+    $action = New-ScheduledTaskAction -Execute $Launch.Executable -Argument $Launch.Arguments
+    $existing = Get-ScheduledTask -TaskName $name -TaskPath $path -ErrorAction SilentlyContinue
+    if ($existing) {
+        if ($existing.Principal.UserId -notin @('salon', $user, $Sid)) {
+            throw 'The existing Jinda Salon Calendar task belongs to another account.'
+        }
+        Set-ScheduledTask -TaskName $name -TaskPath $path -Action $action | Out-Null
+        return
+    }
+
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([timespan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName $name -TaskPath $path -Action $action -Trigger $trigger -Principal $principal -Settings $settings | Out-Null
 }
 
 function Set-JindaSalonCalendar {
@@ -1380,12 +1403,7 @@ function Set-JindaSalonCalendar {
     $account.SID.GetBinaryForm($sidBytes, 0)
     [JindaSalonAutoLogon]::RestrictToConsole($sidBytes)
 
-    $user = "$env:COMPUTERNAME\salon"
-    $action = New-ScheduledTaskAction -Execute $launch.Executable -Argument $launch.Arguments
-    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
-    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([timespan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    Register-ScheduledTask -TaskName 'Jinda Salon Calendar' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    Set-JindaSalonCalendarTask -Launch $launch -Sid $account.SID.Value
 
     # Explicitly set the empty password so Winlogon does not require a change at first sign-in.
     $accountEntry = [ADSI]"WinNT://$env:COMPUTERNAME/salon,user"
@@ -1420,7 +1438,7 @@ function Set-JindaSalonTaskbar {
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($shortcutPath)
     $shortcut.TargetPath = $Launch.Executable
-    $shortcut.Arguments = "--start-maximized $($Launch.Arguments)"
+    $shortcut.Arguments = $Launch.Arguments
     $shortcut.WorkingDirectory = Split-Path -Parent $Launch.Executable
     $shortcut.Save()
 
@@ -1510,7 +1528,9 @@ function Set-JindaTouchPlanPc {
         }
     }
 
-    Set-JindaSalonTaskbar -ProfilePath $profile.LocalPath -Sid $salon.SID.Value -Launch (Get-JindaSalonCalendarLaunch)
+    $launch = Get-JindaSalonCalendarLaunch
+    Set-JindaSalonCalendarTask -Launch $launch -Sid $salon.SID.Value
+    Set-JindaSalonTaskbar -ProfilePath $profile.LocalPath -Sid $salon.SID.Value -Launch $launch
 
     $chromePolicy = "$userHive\Software\Policies\Google\Chrome"
     $languages = "$chromePolicy\ForcedLanguages"
@@ -2142,7 +2162,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.19.2 | Last modified: 2026-12-19 10:53:59 +01:00'
+    $build = 'Jinda init 1.19.3 | Last modified: 2026-12-19 11:03:15 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false
