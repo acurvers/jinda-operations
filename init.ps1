@@ -1,11 +1,12 @@
 #Requires -Version 5.1
 # Auteur: Alexander (eerste Git-commit), Codex (AI) (deze wijziging)
 # Datum aanmaak: 2026-10-11
-# Laatste wijziging: 2026-12-18
+# Laatste wijziging: 2026-12-19
 # Doel: Jinda-installatie en optionele Windows-configuratie starten.
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-19 - Richt de taakbalk van het salon-account in met de Jinda-agenda en verberg het zoekvak - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-18 - Ruim ook snelkoppelingen op het gedeelde bureaublad op - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-18 - Voeg de touch-plan-pc-keuze voor schermtoetsenbord, voeding en salon-snelkoppelingen toe - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-17 - Toon ook de beheerde wifi-SSH-regel van Heesch in het toegangsoverzicht - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -107,7 +108,7 @@ Ask (default), Yes or No. Shows the computer name at the bottom right and starts
 .PARAMETER KeepPcOnline
 Ask (default), Yes or No. Prevents the PC from sleeping due to inactivity on AC power. The question defaults to No.
 .PARAMETER ConfigureTouchPlanPc
-Ask (default), Yes, No or Only. Configures the salon touch keyboard, tidies the salon and public desktops, and disables idle display and sleep timeouts.
+Ask (default), Yes, No or Only. Configures the salon touch keyboard and calendar taskbar, tidies the salon and public desktops, and disables idle display and sleep timeouts.
 .PARAMETER WindowsHelloPin
 Ask (default), Yes or No. Offers to open Windows Hello setup for the signed-in desktop user.
 The question defaults to No and only appears when Windows Hello is not configured.
@@ -1330,15 +1331,25 @@ public static class JindaSalonAutoLogon {
 '@ -ErrorAction Stop
 }
 
-function Set-JindaSalonCalendar {
-    $ErrorActionPreference = 'Stop'
-    if (-not (Test-JindaAdministrator)) { throw 'Salon calendar setup requires administrator privileges.' }
+function Get-JindaSalonCalendarLaunch {
     $chrome = foreach ($root in @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Select-Object -Unique) {
         if (-not $root) { continue }
         $candidate = Join-Path $root 'Google\Chrome\Application\chrome.exe'
         if (Test-Path -LiteralPath $candidate -PathType Leaf) { $candidate; break }
     }
-    if (-not $chrome) { throw 'Install Google Chrome for all users before setting up the salon calendar.' }
+    if (-not $chrome) { throw 'Install Google Chrome for all users before setting up the salon calendar or touch plan PC.' }
+
+    $calendar = 'https://jinda-massage.nl/wp-admin/admin.php?page=wpamelia-calendar#/calendar'
+    [pscustomobject]@{
+        Executable = $chrome
+        Arguments = "--no-first-run --no-default-browser-check --app=`"$calendar`""
+    }
+}
+
+function Set-JindaSalonCalendar {
+    $ErrorActionPreference = 'Stop'
+    if (-not (Test-JindaAdministrator)) { throw 'Salon calendar setup requires administrator privileges.' }
+    $launch = Get-JindaSalonCalendarLaunch
 
     $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
     $current = Get-ItemProperty -LiteralPath $winlogon
@@ -1368,8 +1379,7 @@ function Set-JindaSalonCalendar {
     [JindaSalonAutoLogon]::RestrictToConsole($sidBytes)
 
     $user = "$env:COMPUTERNAME\salon"
-    $calendar = 'https://jinda-massage.nl/wp-admin/admin.php?page=wpamelia-calendar#/calendar'
-    $action = New-ScheduledTaskAction -Execute $chrome -Argument "--no-first-run --no-default-browser-check --app=`"$calendar`""
+    $action = New-ScheduledTaskAction -Execute $launch.Executable -Argument $launch.Arguments
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([timespan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -1388,6 +1398,73 @@ function Set-JindaSalonCalendar {
     if ($newAccount) { Enable-LocalUser -SID $account.SID }
     Set-ItemProperty -LiteralPath $winlogon -Name AutoAdminLogon -Value '1' -Type String
     Write-Host 'At the next Windows startup, salon signs in and opens the Jinda calendar in Chrome. Sign in to Jinda in Chrome once.'
+}
+
+function Set-JindaSalonTaskbar {
+    param([string]$ProfilePath, [string]$Sid, $Launch)
+
+    $hive = "Registry::HKEY_USERS\$Sid"
+    $settingsDir = Join-Path $ProfilePath 'AppData\Local\JindaOperations'
+    $programs = Join-Path $ProfilePath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs'
+    $shortcutPath = Join-Path $programs 'Jinda Calendar.lnk'
+    $layoutPath = Join-Path $settingsDir 'SalonTaskbar.xml'
+    $policy = "$hive\Software\Policies\Microsoft\Windows\Explorer"
+    $oldLayout = Get-ItemPropertyValue -LiteralPath $policy -Name StartLayoutFile -ErrorAction SilentlyContinue
+    if ($oldLayout -and $oldLayout -ne $layoutPath) {
+        throw 'A different Start layout policy already manages the salon account.'
+    }
+
+    $null = New-Item -ItemType Directory -Path $settingsDir, $programs -Force
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($shortcutPath)
+    $shortcut.TargetPath = $Launch.Executable
+    $shortcut.Arguments = "--start-maximized $($Launch.Arguments)"
+    $shortcut.WorkingDirectory = Split-Path -Parent $Launch.Executable
+    $shortcut.Save()
+
+    $link = [Security.SecurityElement]::Escape($shortcutPath)
+    $layout = @"
+<?xml version="1.0" encoding="utf-8"?>
+<LayoutModificationTemplate xmlns="http://schemas.microsoft.com/Start/2014/LayoutModification"
+    xmlns:defaultlayout="http://schemas.microsoft.com/Start/2014/FullDefaultLayout"
+    xmlns:taskbar="http://schemas.microsoft.com/Start/2014/TaskbarLayout" Version="1">
+    <CustomTaskbarLayoutCollection PinListPlacement="Replace">
+        <defaultlayout:TaskbarLayout>
+            <taskbar:TaskbarPinList>
+                <taskbar:DesktopApp DesktopApplicationLinkPath="$link" />
+            </taskbar:TaskbarPinList>
+        </defaultlayout:TaskbarLayout>
+    </CustomTaskbarLayoutCollection>
+</LayoutModificationTemplate>
+"@
+    [IO.File]::WriteAllText($layoutPath, $layout, [Text.UTF8Encoding]::new($false))
+
+    # Replace removes provisioned pins. Archive the user's saved pins before resetting them.
+    $explorer = "$hive\Software\Microsoft\Windows\CurrentVersion\Explorer"
+    $taskband = Get-Item -LiteralPath "$explorer\Taskband" -ErrorAction SilentlyContinue
+    $pinnedDir = Join-Path $ProfilePath 'AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+    $pins = @(Get-ChildItem -LiteralPath $pinnedDir -File -Filter '*.lnk' -Force -ErrorAction SilentlyContinue)
+    $savedValues = @($taskband.Property | Where-Object { $_ -like 'Favorites*' })
+    if ($savedValues.Count -or $pins.Count) {
+        $backup = Join-Path $settingsDir ('TaskbarBackup-' + (Get-Date -Format 'yyyyMMdd-HHmmssfff'))
+        $null = New-Item -ItemType Directory -Path $backup
+        if ($savedValues.Count) {
+            $reg = Join-Path $env:SystemRoot 'System32\reg.exe'
+            & $reg export "HKU\$Sid\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband" (Join-Path $backup 'Taskband.reg') | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'The existing salon taskbar pins could not be backed up.' }
+        }
+        foreach ($pin in $pins) { Move-Item -LiteralPath $pin.FullName -Destination $backup }
+        foreach ($value in $savedValues) { Remove-ItemProperty -LiteralPath $taskband.PSPath -Name $value }
+        Write-Host "Previous salon taskbar pins backed up at $backup."
+    }
+
+    if (-not (Test-Path -LiteralPath $policy)) { $null = New-Item -Path $policy -Force }
+    New-ItemProperty -LiteralPath $policy -Name StartLayoutFile -PropertyType ExpandString -Value $layoutPath -Force | Out-Null
+    New-ItemProperty -LiteralPath $policy -Name LockedStartLayout -PropertyType DWord -Value 1 -Force | Out-Null
+    $search = "$hive\Software\Microsoft\Windows\CurrentVersion\Search"
+    if (-not (Test-Path -LiteralPath $search)) { $null = New-Item -Path $search -Force }
+    New-ItemProperty -LiteralPath $search -Name SearchboxTaskbarMode -PropertyType DWord -Value 0 -Force | Out-Null
+    Write-Host 'The salon taskbar layout contains only Jinda Calendar and hides the search box. Windows applies the layout at sign-in.'
 }
 
 function Set-JindaTouchPlanPc {
@@ -1431,6 +1508,7 @@ function Set-JindaTouchPlanPc {
         }
     }
 
+    Set-JindaSalonTaskbar -ProfilePath $profile.LocalPath -Sid $salon.SID.Value -Launch (Get-JindaSalonCalendarLaunch)
     $keyboard = "$userHive\Software\Microsoft\TabletTip\1.7"
     if (-not (Test-Path -LiteralPath $keyboard)) { $null = New-Item -Path $keyboard -Force }
     New-ItemProperty -LiteralPath $keyboard -Name TouchKeyboardTapInvoke -PropertyType DWord -Value 2 -Force | Out-Null
@@ -2052,7 +2130,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.18.1 | Last modified: 2026-12-18 13:42:18 +01:00'
+    $build = 'Jinda init 1.19.0 | Last modified: 2026-12-19 10:42:57 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false
