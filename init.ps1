@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-19 - Voeg een optionele dagelijkse TeamViewer-update toe - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-19 - Lees afwezig Chrome-webappbeleid zonder fout bij de eerste uitvoering - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-19 - Verberg Aanbevolen in Start en open de Jinda-agenda als Chrome-webapp op touch-plan-pc’s - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-19 - Open de salonagenda in een gemaximaliseerd Chrome-venster met browserbalk, ook bij aanmelden - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -160,7 +161,8 @@ param(
     [ValidateSet('Ask', 'Yes', 'No')][string]$InstallRemoteComputerId = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$KeepPcOnline = 'Ask',
     [ValidateSet('Ask', 'Yes', 'No')][string]$ConfigureSalonCalendar = 'Ask',
-    [ValidateSet('Ask', 'Yes', 'No', 'Only')][string]$ConfigureTouchPlanPc = 'Ask'
+    [ValidateSet('Ask', 'Yes', 'No', 'Only')][string]$ConfigureTouchPlanPc = 'Ask',
+    [ValidateSet('Ask', 'Yes', 'No', 'Only')][string]$ScheduleTeamViewerUpdate = 'Ask'
 )
 
 # BEGIN shared runtime (kept identical in all entry scripts).
@@ -1600,6 +1602,31 @@ function Set-JindaTouchPlanPc {
     }
 }
 
+function Register-JindaTeamViewerUpdate {
+    $source = Join-Path $PSScriptRoot 'Update-TeamViewer-simple.ps1'
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw 'The TeamViewer updater is missing from the setup package.' }
+
+    $folder = Join-Path $env:ProgramFiles 'Jinda TeamViewer Update'
+    $updater = Join-Path $folder 'Update-TeamViewer-simple.ps1'
+    $teamViewer = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -eq 'TeamViewer' }
+    if (-not $teamViewer) { throw 'Install the full TeamViewer client before scheduling its updates.' }
+    $installerType = if ($teamViewer.WindowsInstaller -contains 1) { 'wix' } else { 'nullsoft' }
+
+    New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
+    Copy-Item -LiteralPath $source -Destination $updater -Force -ErrorAction Stop
+    Unblock-File -LiteralPath $updater -ErrorAction Stop
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}" -InstallerType {1}' -f $updater, $installerType
+    $action = New-ScheduledTaskAction -Execute $powershell -Argument $arguments -WorkingDirectory $folder
+    $trigger = New-ScheduledTaskTrigger -Daily -At ([datetime]::Today.AddHours(10))
+    $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType S4U -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName 'Jinda - Update TeamViewer' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+    Write-Host 'Jinda - Update TeamViewer is scheduled daily at 10:00 local time.'
+}
+
 function Get-JindaSetupOptions {
     param(
         [string]$InstallApps = 'Ask', [string]$RemoteDesktop = 'Ask',
@@ -1612,7 +1639,8 @@ function Get-JindaSetupOptions {
         [switch]$IncludeStartup, [string]$DisableRecommendationsAndOffers = 'Ask',
         [string]$WindowsHelloPin = 'Ask', [string]$KeepPcOnline = 'Ask', [string]$RemoveStorePowerShell7 = 'Ask',
         [string]$InstallRemoteComputerId = 'Ask', [string]$ConfigureSalonCalendar = 'Ask',
-        [ValidateSet('Ask', 'Yes', 'No', 'Only')][string]$ConfigureTouchPlanPc = 'Ask'
+        [ValidateSet('Ask', 'Yes', 'No', 'Only')][string]$ConfigureTouchPlanPc = 'Ask',
+    [ValidateSet('Ask', 'Yes', 'No', 'Only')][string]$ScheduleTeamViewerUpdate = 'Ask'
     )
     $options = [pscustomobject]@{
         OnlyStep = ''; DisableRecommendationsAndOffers = $false
@@ -1623,10 +1651,14 @@ function Get-JindaSetupOptions {
         RemoveDiscord = $false; LockChromeDownloads = $false; CheckWindowsUpdates = $false; KeepPcOnline = $false
         OpenWin11Debloat = $false; InstallWinRMPowerShell7 = $false
         InstallRemoteComputerId = $false
-        RemoveStorePowerShell7 = $false; ConfigureSalonCalendar = $false; ConfigureTouchPlanPc = $false
+        RemoveStorePowerShell7 = $false; ConfigureSalonCalendar = $false; ConfigureTouchPlanPc = $false; ScheduleTeamViewerUpdate = $false
         RegisterWinGet = $false; LanIPAddress = ''; LanInterfaceAlias = ''; LanPrefixLength = $null
     }
     Write-Host 'Choose the setup options. Use O to run only the current step.'
+    if ($ScheduleTeamViewerUpdate -eq 'Only') {
+        Set-JindaOnlyStep -Options $options -Step ScheduleTeamViewerUpdate
+        return $options
+    }
     if ($ConfigureTouchPlanPc -eq 'Only') {
         Set-JindaOnlyStep -Options $options -Step ConfigureTouchPlanPc
         return $options
@@ -1677,6 +1709,7 @@ function Get-JindaSetupOptions {
         Read-JindaSetupChoice $options RemoveDiscord 'Uninstall Discord?' -Choice $RemoveDiscord
     }
     Read-JindaSetupChoice $options LockChromeDownloads 'Restrict Chrome downloads to the Downloads folder?' -Choice $LockChromeDownloads -Default $true
+    Read-JindaSetupChoice $options ScheduleTeamViewerUpdate 'Schedule daily TeamViewer updates at 10:00?' -Choice $ScheduleTeamViewerUpdate
     Read-JindaSetupChoice $options CheckWindowsUpdates 'Check for Windows updates?' -Choice $CheckWindowsUpdates
     Read-JindaSetupChoice $options KeepPcOnline 'Keep the PC awake on AC power?' -Choice $KeepPcOnline
     Read-JindaSetupChoice $options RemoveStorePowerShell7 'Remove the PowerShell 7 Store app for all users after verifying the system-wide 7.6 LTS MSI?' -Choice $RemoveStorePowerShell7
@@ -1986,7 +2019,7 @@ function Invoke-JindaInitialization {
         $options.RemoveBundledApps -or $options.LockChromeDownloads -or $options.KeepPcOnline
     if ($onlyStep -and -not ($installSoftwareSelected -or $configureWindows -or $installWinRMPowerShell7 -or
         $registerExistingWinGet -or $openWin11Debloat -or $options.RemoveDiscord -or $options.CheckWindowsUpdates -or
-        $options.RemoveStorePowerShell7 -or $options.ConfigureSalonCalendar -or $options.ConfigureTouchPlanPc)) {
+        $options.RemoveStorePowerShell7 -or $options.ConfigureSalonCalendar -or $options.ConfigureTouchPlanPc -or $options.ScheduleTeamViewerUpdate)) {
         Write-Host 'The selected step was skipped.'
         return 0
     }
@@ -2011,6 +2044,7 @@ function Invoke-JindaInitialization {
         'Check for Windows updates' = $options.CheckWindowsUpdates
         'Keep the PC awake on AC power' = $options.KeepPcOnline
         'Configure the salon account and Chrome calendar at sign-in' = $options.ConfigureSalonCalendar
+        'Schedule daily TeamViewer updates' = $options.ScheduleTeamViewerUpdate
         'Configure as touch plan PC' = $options.ConfigureTouchPlanPc
         'Register WinGet for this Windows account' = $registerExistingWinGet
         'Repair WinGet' = ($RepairWinGet -and $wingetAppsSelected -and -not $onlyStep)
@@ -2109,6 +2143,9 @@ function Invoke-JindaInitialization {
     if ($options.ConfigureSalonCalendar) {
         Invoke-JindaStep 'Configure the salon account and Chrome calendar at sign-in' { Set-JindaSalonCalendar }
     }
+    if ($options.ScheduleTeamViewerUpdate) {
+        Invoke-JindaStep 'Schedule daily TeamViewer updates' { Register-JindaTeamViewerUpdate }
+    }
     if ($options.ConfigureTouchPlanPc) {
         Invoke-JindaStep 'Configure as touch plan PC' { Set-JindaTouchPlanPc }
     }
@@ -2190,7 +2227,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.19.4 | Last modified: 2026-12-19 11:15:39 +01:00'
+    $build = 'Jinda init 1.19.5 | Last modified: 2026-12-19 15:17:28 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false
