@@ -45,7 +45,8 @@ als Chrome-app. Chrome moet voor alle gebruikers geïnstalleerd zijn. Meld je bi
 eerste gebruik eenmalig aan bij Jinda in het Chrome-profiel van `salon`.
 
 **Configure as touch plan PC?** stelt het schermtoetsenbord voor `salon` in op
-**Altijd** bij tikken op een tekstveld. De actieve energie-instelling schakelt het
+**Altijd** bij tikken op een tekstveld. Het toetsenbordpictogram staat altijd in het systeemvak.
+De actieve energie-instelling schakelt het
 scherm, slapen en sluimerstand na inactiviteit uit. Snelkoppelingen op het eigen en
 het gedeelde bureaublad gaan per bureaublad naar de submap `shortcuts`.
 De taakbalk van het salon-account krijgt alleen de Jinda-agenda als pin en verbergt het zoekvak. De indeling wordt bij de volgende aanmelding toegepast.

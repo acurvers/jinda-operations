@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-19 - Toon het pictogram voor het aanraaktoetsenbord altijd in de taakbalk - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-19 - Richt de taakbalk van het salon-account in met de Jinda-agenda en verberg het zoekvak - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-18 - Ruim ook snelkoppelingen op het gedeelde bureaublad op - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-18 - Voeg de touch-plan-pc-keuze voor schermtoetsenbord, voeding en salon-snelkoppelingen toe - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -1512,7 +1513,8 @@ function Set-JindaTouchPlanPc {
     $keyboard = "$userHive\Software\Microsoft\TabletTip\1.7"
     if (-not (Test-Path -LiteralPath $keyboard)) { $null = New-Item -Path $keyboard -Force }
     New-ItemProperty -LiteralPath $keyboard -Name TouchKeyboardTapInvoke -PropertyType DWord -Value 2 -Force | Out-Null
-    Write-Host 'Touch keyboard for salon: Always.'
+    New-ItemProperty -LiteralPath $keyboard -Name TipbandDesiredVisibility -PropertyType DWord -Value 1 -Force | Out-Null
+    Write-Host 'Touch keyboard for salon: always open on touch and always show the taskbar icon.'
 
     $powercfg = Get-Command powercfg.exe -CommandType Application
     foreach ($setting in @('monitor-timeout-ac', 'monitor-timeout-dc', 'standby-timeout-ac', 'standby-timeout-dc',
@@ -2130,7 +2132,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.19.0 | Last modified: 2026-12-19 10:42:57 +01:00'
+    $build = 'Jinda init 1.19.1 | Last modified: 2026-12-19 10:44:46 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false
