@@ -50,6 +50,7 @@ De actieve energie-instelling schakelt het
 scherm, slapen en sluimerstand na inactiviteit uit. Snelkoppelingen op het eigen en
 het gedeelde bureaublad gaan per bureaublad naar de submap `shortcuts`.
 De taakbalk van het salon-account krijgt alleen de Jinda-agenda als pin en verbergt het zoekvak. De indeling wordt bij de volgende aanmelding toegepast.
+Chrome gebruikt voor salon Engels (VS) voor de interface en als eerste voorkeurstaal voor websites. De vertaalfunctie is uitgeschakeld. Herstart Chrome om de interfacetaal toe te passen.
 Meld `salon` eerst aan en kies **O** om deze stap alleen uit te voeren. Via de
 opdrachtregel kan dit ook met `-ConfigureTouchPlanPc Only`.
 

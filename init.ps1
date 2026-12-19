@@ -6,6 +6,7 @@
 # AI-chatnaam: Onbekend
 # AI-chatlink: Onbekend
 # Wijzigingshistorie:
+# 2026-12-19 - Stel Chrome voor salon in op Engels en schakel vertaalmeldingen uit - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-19 - Toon het pictogram voor het aanraaktoetsenbord altijd in de taakbalk - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-19 - Richt de taakbalk van het salon-account in met de Jinda-agenda en verberg het zoekvak - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
 # 2026-12-18 - Ruim ook snelkoppelingen op het gedeelde bureaublad op - Voeg TeamViewer-versiemonitor toe - codex://threads/01a2794e-4fc1-7120-996b-a4074f2029c7
@@ -1510,6 +1511,15 @@ function Set-JindaTouchPlanPc {
     }
 
     Set-JindaSalonTaskbar -ProfilePath $profile.LocalPath -Sid $salon.SID.Value -Launch (Get-JindaSalonCalendarLaunch)
+
+    $chromePolicy = "$userHive\Software\Policies\Google\Chrome"
+    $languages = "$chromePolicy\ForcedLanguages"
+    if (-not (Test-Path -LiteralPath $languages)) { $null = New-Item -Path $languages -Force }
+    New-ItemProperty -LiteralPath $chromePolicy -Name TranslateEnabled -PropertyType DWord -Value 0 -Force | Out-Null
+    New-ItemProperty -LiteralPath $chromePolicy -Name ApplicationLocaleValue -PropertyType String -Value 'en-US' -Force | Out-Null
+    New-ItemProperty -LiteralPath $languages -Name '1' -PropertyType String -Value 'en-US' -Force | Out-Null
+    Write-Host 'Chrome for salon: translation disabled, interface and first preferred website language set to English (US). Restart Chrome to apply the interface language.'
+
     $keyboard = "$userHive\Software\Microsoft\TabletTip\1.7"
     if (-not (Test-Path -LiteralPath $keyboard)) { $null = New-Item -Path $keyboard -Force }
     New-ItemProperty -LiteralPath $keyboard -Name TouchKeyboardTapInvoke -PropertyType DWord -Value 2 -Force | Out-Null
@@ -2132,7 +2142,7 @@ function Invoke-JindaInitialization {
 
 # Dot-sourcing defines functions only, for tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    $build = 'Jinda init 1.19.1 | Last modified: 2026-12-19 10:44:46 +01:00'
+    $build = 'Jinda init 1.19.2 | Last modified: 2026-12-19 10:53:59 +01:00'
     $startupLog = $null
     $startupTranscript = $false
     $startupLogHandled = $false
